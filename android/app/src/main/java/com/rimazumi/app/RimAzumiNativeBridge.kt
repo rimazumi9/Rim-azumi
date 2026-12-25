@@ -14,7 +14,12 @@ import android.webkit.JavascriptInterface
  */
 class RimAzumiNativeBridge(
     private val context: Context,
-    private val onRequestNotificationPermission: () -> Unit
+    private val onRequestNotificationPermission: () -> Unit,
+    private val onRequestCameraPermission: () -> Unit,
+    private val onRequestMediaPermissions: () -> Unit,
+    private val onSaveImage: (String, String) -> Boolean,
+    private val onHasSeenIntro: () -> Boolean,
+    private val onMarkIntroSeen: () -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -44,6 +49,32 @@ class RimAzumiNativeBridge(
                 ?: return@post
             clipboard.setPrimaryClip(ClipData.newPlainText("RIM AZUMI", safeText))
         }
+    }
+
+    @JavascriptInterface
+    fun saveImage(urlOrDataUrl: String?, fileName: String?): Boolean {
+        val safeUrl = urlOrDataUrl?.trim().orEmpty()
+        if (safeUrl.isEmpty()) return false
+        val safeName = fileName?.trim().orEmpty().ifEmpty { "rim_azumi_${System.currentTimeMillis()}.png" }
+        return onSaveImage(safeUrl, safeName)
+    }
+
+    @JavascriptInterface
+    fun hasSeenIntro(): Boolean = onHasSeenIntro()
+
+    @JavascriptInterface
+    fun markIntroSeen() {
+        onMarkIntroSeen()
+    }
+
+    @JavascriptInterface
+    fun requestCameraPermission() {
+        mainHandler.post { onRequestCameraPermission() }
+    }
+
+    @JavascriptInterface
+    fun requestMediaPermissions() {
+        mainHandler.post { onRequestMediaPermissions() }
     }
 
     @JavascriptInterface

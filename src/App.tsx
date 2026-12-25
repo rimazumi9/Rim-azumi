@@ -10,23 +10,24 @@ import {
   ArrowLeft,
   Flame,
   Clock,
-  Settings,
   Gamepad2,
   LayoutGrid,
 } from 'lucide-react';
 import { api } from './api';
-import { getTranslations } from './i18n';
-import { shareTextNatively } from './utils/platform';
-import type {
-  CurrentUser,
-  GameCategory,
-  GlassIntensity,
-  Language,
-  NotificationItem,
-  PostItem,
-  PublicUser,
-  TabId,
-  ThemeMode,
+import { getLanguageDir, getTranslations } from './i18n';
+import { hasSeenIntro, markIntroSeen, shareTextNatively } from './utils/platform';
+import {
+  SUPPORTED_LANGUAGES,
+  type CurrentUser,
+  type FeedMode,
+  type GameCategory,
+  type GlassIntensity,
+  type Language,
+  type NotificationItem,
+  type PostItem,
+  type PublicUser,
+  type TabId,
+  type ThemeMode,
 } from './types';
 import { BrandLogoMark } from './components/BrandMark';
 import { Avatar } from './components/Avatar';
@@ -48,8 +49,9 @@ function readUiPrefs(): { lang: Language; theme: ThemeMode; glass: GlassIntensit
     const raw = localStorage.getItem(PREF_KEY);
     if (raw) {
       const p = JSON.parse(raw) as Partial<{ lang: Language; theme: ThemeMode; glass: GlassIntensity }>;
+      const validLang = SUPPORTED_LANGUAGES.some((opt) => opt.code === p.lang) ? (p.lang as Language) : 'ar';
       return {
-        lang: p.lang === 'en' ? 'en' : 'ar',
+        lang: validLang,
         theme: p.theme === 'dark' ? 'dark' : 'light',
         glass: p.glass === 'subtle' || p.glass === 'rich' ? p.glass : 'standard',
       };
@@ -74,8 +76,9 @@ export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(initialPrefs.theme);
   const [glassIntensity, setGlassIntensity] = useState<GlassIntensity>(initialPrefs.glass);
 
-  const [showSplash, setShowSplash] = useState(true);
+  const [showSplash, setShowSplash] = useState(() => !hasSeenIntro());
   const [activeTab, setActiveTab] = useState<TabId>('home');
+  const [feedMode, setFeedMode] = useState<FeedMode>('forYou');
   const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
 
   const [games, setGames] = useState<GameCategory[]>([]);
@@ -85,6 +88,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [posts, setPosts] = useState<PostItem[]>([]);
+  const [suggestedUsers, setSuggestedUsers] = useState<PublicUser[]>([]);
   const [loadingPosts, setLoadingPosts] = useState(true);
 
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
@@ -120,7 +124,7 @@ export default function App() {
   useEffect(() => {
     const root = document.documentElement;
     root.lang = lang;
-    root.dir = lang === 'ar' ? 'rtl' : 'ltr';
+    root.dir = getLanguageDir(lang);
     root.classList.toggle('dark', theme === 'dark');
     root.setAttribute('data-glass', glassIntensity);
     writeUiPrefs({ lang, theme, glass: glassIntensity });
@@ -155,7 +159,8 @@ export default function App() {
       const res = await api.getPosts({
         gameId: selectedGameId,
         q: effectiveQ,
-        sort: sortMode,
+        sort: feedMode === 'explore' ? 'trending' : sortMode,
+        feed: selectedGameId === 'all' ? feedMode : 'forYou',
       });
       setPosts(res.posts);
     } catch {
@@ -163,7 +168,16 @@ export default function App() {
     } finally {
       setLoadingPosts(false);
     }
-  }, [selectedGameId, gameSubFilter, debouncedQuery, sortMode]);
+  }, [selectedGameId, gameSubFilter, debouncedQuery, sortMode, feedMode]);
+
+  const loadSuggestedUsers = useCallback(async () => {
+    try {
+      const res = await api.getSuggestedUsers();
+      setSuggestedUsers(res.users);
+    } catch {
+      setSuggestedUsers([]);
+    }
+  }, []);
 
   const loadNotifications = useCallback(async () => {
     if (!currentUser) {
@@ -219,7 +233,8 @@ export default function App() {
 
   useEffect(() => {
     void loadNotifications();
-  }, [loadNotifications]);
+    void loadSuggestedUsers();
+  }, [loadNotifications, loadSuggestedUsers]);
 
   useEffect(() => {
     if (activeTab !== 'profile') return;
@@ -333,6 +348,14 @@ export default function App() {
             : p
         )
       );
+      setSuggestedUsers((prev) =>
+        prev.map((u) =>
+          u.id === userId ? { ...u, isFollowing: res.following, followersCount: res.followersCount } : u
+        )
+      );
+      if (feedMode === 'following') {
+        void loadPosts();
+      }
     } catch (err) {
       notify((err as Error).message);
     }
@@ -414,11 +437,22 @@ export default function App() {
 
   const selectedGame = selectedGameId !== 'all' ? games.find((g) => g.id === selectedGameId) : null;
 
+  const hideMobileGlobalHeader =
+    activeTab === 'explore' || activeTab === 'profile' || (activeTab === 'home' && Boolean(selectedGame));
+
   return (
-    <div className="relative min-h-screen text-[#1e1633] dark:text-[#f7f4ff]">
+    <div className="relative min-h-[100dvh] text-[#1e1633] dark:text-[#f7f4ff]">
       <div className="ambient-canvas" />
 
-      {showSplash && <SplashIntro lang={lang} onDone={() => setShowSplash(false)} />}
+      {showSplash && (
+        <SplashIntro
+          lang={lang}
+          onDone={() => {
+            markIntroSeen();
+            setShowSplash(false);
+          }}
+        />
+      )}
 
       {/* Floating Toast */}
       {toast && (
@@ -429,9 +463,13 @@ export default function App() {
         </div>
       )}
 
-      {/* Top Glass Header matching reference */}
-      <header className="sticky top-0 z-30 border-b border-white/60 dark:border-white/8 bg-white/42 dark:bg-[#140e24]/55 backdrop-blur-2xl">
-        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-6 px-4 sm:px-6 lg:h-16">
+      {/* Top Glass Header matching reference screen 3 (hidden on mobile sub-screens so each screen owns its full-height portrait top bar) */}
+      <header
+        className={`sticky top-0 z-30 border-b border-white/55 dark:border-white/8 bg-white/38 dark:bg-[#140e24]/55 backdrop-blur-2xl pt-safe ${
+          hideMobileGlobalHeader ? 'hidden lg:block' : ''
+        }`}
+      >
+        <div className="mx-auto flex h-13 max-w-7xl items-center justify-between gap-6 px-4 sm:px-6 lg:h-16">
           {/* Brand */}
           <button
             type="button"
@@ -441,12 +479,12 @@ export default function App() {
               setSearchQuery('');
               setActiveTab('home');
             }}
-            className="flex shrink-0 items-center gap-2.5 whitespace-nowrap"
+            className="flex shrink-0 items-center gap-2 whitespace-nowrap"
           >
             <BrandLogoMark size={30} />
             <span
               dir="ltr"
-              className="font-display text-[17px] font-extrabold tracking-[0.06em] text-[#2b2042] dark:text-white"
+              className="font-display text-[17.5px] font-extrabold tracking-[0.06em] text-[#2b2042] dark:text-white"
             >
               RIM AZUMI
             </span>
@@ -504,7 +542,7 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Right Header Controls */}
+          {/* Right Header Controls — exact Bell icon with red dot on mobile matching screen 3 */}
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
@@ -519,145 +557,186 @@ export default function App() {
               type="button"
               onClick={() => setActiveTab('notifications')}
               aria-label={t.navNotifications}
-              className="lg:hidden relative liquid-glass-subtle flex h-9 w-9 items-center justify-center rounded-full text-[#2b2042] dark:text-white"
+              className="lg:hidden relative liquid-glass-subtle flex h-10 w-10 items-center justify-center rounded-full text-[#2b2042] dark:text-white transition-transform active:scale-95"
             >
-              <Bell className="h-4.5 w-4.5" />
+              <Bell className="h-5 w-5" />
               {unreadCount > 0 && (
-                <span className="absolute -top-0.5 -end-0.5 h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-[#1f1734]" />
+                <span className="absolute top-1.5 end-1.5 h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-[#1f1734]" />
               )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              aria-label={t.settings}
-              className="lg:hidden liquid-glass-subtle flex h-9 w-9 items-center justify-center rounded-full text-[#2b2042] dark:text-white"
-            >
-              <Settings className="h-4.5 w-4.5" />
             </button>
           </div>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="mx-auto max-w-7xl px-3.5 pb-32 pt-3.5 sm:px-6 lg:pb-14 lg:pt-6">
+      <main className={`mx-auto max-w-7xl px-3.5 pb-28 sm:px-6 lg:pb-14 lg:pt-6 ${hideMobileGlobalHeader ? 'pt-safe lg:pt-6' : 'pt-3'}`}>
         {activeTab === 'home' && (
-          <div className="animate-page-enter space-y-4">
-            {/* Reference Rounded Frosted Search Bar + Sort */}
-            <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-              <div className="relative flex-1 md:max-w-lg">
-                <Search className="pointer-events-none absolute top-1/2 start-4 h-4.5 w-4.5 -translate-y-1/2 text-[#7a6f99]" />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={t.searchPlaceholder}
-                  className="liquid-input w-full rounded-full py-2.5 ps-11 pe-10 text-sm backdrop-blur-xl"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery('')}
-                    aria-label={t.close}
-                    className="absolute top-1/2 end-3 -translate-y-1/2 rounded-full p-1 text-[#7a6f99] hover:text-[#1e1633]"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                )}
-              </div>
-
-              <div className="flex items-center justify-between gap-2.5">
-                <div className="inline-flex rounded-full bg-white/55 dark:bg-white/10 p-1 backdrop-blur-xl border border-white/75 dark:border-white/10">
-                  <button
-                    type="button"
-                    onClick={() => setSortMode('trending')}
-                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3.5 text-xs font-bold whitespace-nowrap transition-all ${
-                      sortMode === 'trending' ? 'liquid-pill-active' : 'text-[#5c5079] dark:text-violet-200'
-                    }`}
-                  >
-                    <Flame className="h-3.5 w-3.5" />
-                    {t.trending}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSortMode('latest')}
-                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3.5 text-xs font-bold whitespace-nowrap transition-all ${
-                      sortMode === 'latest' ? 'liquid-pill-active' : 'text-[#5c5079] dark:text-violet-200'
-                    }`}
-                  >
-                    <Clock className="h-3.5 w-3.5" />
-                    {t.latest}
-                  </button>
+          <div className="animate-page-enter space-y-3.5">
+            {/* Reference Rounded Frosted Search Bar + Chips (hidden on mobile Game Category page to match screen 5) */}
+            <div className={selectedGame ? 'hidden lg:block space-y-3.5' : 'space-y-3'}>
+              <div className="flex items-center gap-2 md:justify-between">
+                <div className="relative flex-1 md:max-w-lg">
+                  <Search className="pointer-events-none absolute top-1/2 start-4 h-4.5 w-4.5 -translate-y-1/2 text-[#7a6f99]" />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={t.searchPlaceholder}
+                    className="liquid-input w-full rounded-full py-2.5 ps-11 pe-10 text-sm backdrop-blur-xl"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label={t.close}
+                      className="absolute top-1/2 end-3 -translate-y-1/2 rounded-full p-1 text-[#7a6f99] hover:text-[#1e1633]"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  )}
                 </div>
 
-                {!currentUser && (
+                {/* Compact sort toggle on desktop; subtle icon button on mobile */}
+                <button
+                  type="button"
+                  onClick={() => setSortMode((m) => (m === 'trending' ? 'latest' : 'trending'))}
+                  aria-label={sortMode === 'trending' ? t.trending : t.latest}
+                  className="md:hidden liquid-glass-subtle flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#f04fa6] transition-transform active:scale-95"
+                >
+                  {sortMode === 'trending' ? <Flame className="h-4.5 w-4.5" /> : <Clock className="h-4.5 w-4.5" />}
+                </button>
+
+                <div className="hidden md:flex items-center gap-2.5">
+                  <div className="inline-flex rounded-full bg-white/55 dark:bg-white/10 p-1 backdrop-blur-xl border border-white/75 dark:border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => setSortMode('trending')}
+                      className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3.5 text-xs font-bold whitespace-nowrap transition-all ${
+                        sortMode === 'trending' ? 'liquid-pill-active' : 'text-[#5c5079] dark:text-violet-200'
+                      }`}
+                    >
+                      <Flame className="h-3.5 w-3.5" />
+                      {t.trending}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSortMode('latest')}
+                      className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3.5 text-xs font-bold whitespace-nowrap transition-all ${
+                        sortMode === 'latest' ? 'liquid-pill-active' : 'text-[#5c5079] dark:text-violet-200'
+                      }`}
+                    >
+                      <Clock className="h-3.5 w-3.5" />
+                      {t.latest}
+                    </button>
+                  </div>
+
+                  {!currentUser && (
+                    <button
+                      type="button"
+                      onClick={() => setAuthOpen(true)}
+                      className="liquid-glass-subtle inline-flex min-h-[38px] items-center rounded-full px-4 text-xs font-bold text-[#2b2042] dark:text-white whitespace-nowrap"
+                    >
+                      {t.signIn}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Pinterest-style Feed Switcher (For You · Following · Explore) */}
+              <div className="inline-flex w-full sm:w-auto items-center justify-center rounded-full border border-white/75 bg-white/55 p-1 backdrop-blur-xl dark:border-white/10 dark:bg-white/10">
+                {(
+                  [
+                    { id: 'forYou', label: t.feedForYou },
+                    { id: 'following', label: t.feedFollowing },
+                    { id: 'explore', label: t.feedExplore },
+                  ] as const
+                ).map((tab) => (
                   <button
+                    key={tab.id}
                     type="button"
-                    onClick={() => setAuthOpen(true)}
-                    className="liquid-glass-subtle inline-flex min-h-[38px] items-center rounded-full px-4 text-xs font-bold text-[#2b2042] dark:text-white whitespace-nowrap"
+                    onClick={() => {
+                      setFeedMode(tab.id);
+                      setSelectedGameId('all');
+                      if (tab.id === 'explore') setSortMode('trending');
+                    }}
+                    className={`flex-1 sm:flex-none min-h-[34px] rounded-full px-4 text-xs font-bold whitespace-nowrap transition-all active:scale-95 ${
+                      feedMode === tab.id ? 'liquid-pill-active' : 'text-[#5c5079] dark:text-violet-200'
+                    }`}
                   >
-                    {t.signIn}
+                    {tab.label}
                   </button>
-                )}
+                ))}
+              </div>
+
+              {/* Reference Horizontal Game Pill Selector + Games Grid Shortcut */}
+              <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedGameId('all');
+                    setGameSubFilter('all');
+                  }}
+                  className={`min-h-[34px] shrink-0 rounded-full px-4 text-xs font-bold whitespace-nowrap transition-all active:scale-95 ${
+                    selectedGameId === 'all'
+                      ? 'liquid-pill-active'
+                      : 'liquid-glass-subtle text-[#3f335c] dark:text-violet-100'
+                  }`}
+                >
+                  {t.allGames}
+                </button>
+
+                {games.map((g) => {
+                  const label = lang === 'ar' ? g.nameAr || g.name : g.name;
+                  const active = selectedGameId === g.id;
+                  return (
+                    <button
+                      key={g.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedGameId(g.id);
+                        setGameSubFilter('all');
+                      }}
+                      className={`min-h-[34px] shrink-0 rounded-full px-4 text-xs font-bold whitespace-nowrap transition-all active:scale-95 ${
+                        active
+                          ? 'liquid-pill-active'
+                          : 'liquid-glass-subtle text-[#3f335c] dark:text-violet-100'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('explore')}
+                  aria-label={t.gamesDirectory}
+                  className="liquid-glass-subtle flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#3f335c] dark:text-violet-100 transition-transform active:scale-95"
+                >
+                  <LayoutGrid className="h-4 w-4" />
+                </button>
               </div>
             </div>
 
-            {/* Reference Horizontal Game Pill Selector + Games Grid Shortcut */}
-            <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedGameId('all');
-                  setGameSubFilter('all');
-                }}
-                className={`min-h-[36px] shrink-0 rounded-full px-4 text-xs font-bold whitespace-nowrap transition-all active:scale-95 ${
-                  selectedGameId === 'all'
-                    ? 'liquid-pill-active'
-                    : 'liquid-glass-subtle text-[#3f335c] dark:text-violet-100'
-                }`}
-              >
-                {t.allGames}
-              </button>
-
-              {games.map((g) => {
-                const label = lang === 'ar' ? g.nameAr || g.name : g.name;
-                const active = selectedGameId === g.id;
-                return (
-                  <button
-                    key={g.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedGameId(g.id);
-                      setGameSubFilter('all');
-                    }}
-                    className={`min-h-[36px] shrink-0 rounded-full px-4 text-xs font-bold whitespace-nowrap transition-all active:scale-95 ${
-                      active
-                        ? 'liquid-pill-active'
-                        : 'liquid-glass-subtle text-[#3f335c] dark:text-violet-100'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('explore')}
-                aria-label={t.gamesDirectory}
-                className="liquid-glass-subtle flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#3f335c] dark:text-violet-100 transition-transform active:scale-95"
-              >
-                <LayoutGrid className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* Reference Dedicated Game Section Header (matches bottom-left Minecraft screen) */}
+            {/* Reference Dedicated Game Section Header (matches bottom-left screen 5 literally) */}
             {selectedGame && (
-              <div className="animate-fade-up space-y-3">
-                <div className="liquid-glass flex flex-wrap items-center justify-between gap-4 rounded-[26px] p-4 sm:p-5">
+              <div className="animate-fade-up space-y-3.5">
+                <div className="flex items-center justify-between pt-1 lg:hidden">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedGameId('all')}
+                    aria-label={t.back}
+                    className="liquid-glass-subtle flex h-10 w-10 items-center justify-center rounded-full text-[#2b2042] dark:text-white transition-transform active:scale-95"
+                  >
+                    {lang === 'ar' ? <ArrowRight className="h-5 w-5" /> : <ArrowLeft className="h-5 w-5" />}
+                  </button>
+                  <div className="w-10" />
+                </div>
+
+                <div className="flex items-center justify-between gap-3.5 lg:liquid-glass lg:rounded-[26px] lg:p-5">
                   <div className="flex items-center gap-3.5 min-w-0">
                     <div
-                      className="h-14 w-14 shrink-0 overflow-hidden rounded-[18px] shadow-md ring-2 ring-white/80"
+                      className="h-14 w-14 shrink-0 overflow-hidden rounded-[18px] shadow-md ring-2 ring-white/85"
                       style={{ background: `linear-gradient(135deg, ${selectedGame.accentFrom}, ${selectedGame.accentTo})` }}
                     >
                       {selectedGame.coverUrl ? (
@@ -674,7 +753,7 @@ export default function App() {
                       )}
                     </div>
                     <div className="min-w-0">
-                      <h1 className="truncate text-lg font-extrabold text-[#1e1633] dark:text-white">
+                      <h1 className="truncate text-[20px] font-extrabold text-[#1e1633] dark:text-white">
                         {lang === 'ar' ? selectedGame.nameAr || selectedGame.name : selectedGame.name}
                       </h1>
                       <p className="text-xs font-medium text-[#6c618a] dark:text-violet-200/75 tabular-nums">
@@ -683,11 +762,11 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex shrink-0 items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setSelectedGameId('all')}
-                      className="liquid-glass-subtle inline-flex min-h-[36px] items-center gap-1 rounded-full px-3.5 text-xs font-bold text-[#3f335c] dark:text-white"
+                      className="hidden lg:inline-flex liquid-glass-subtle min-h-[36px] items-center gap-1 rounded-full px-3.5 text-xs font-bold text-[#3f335c] dark:text-white"
                     >
                       {lang === 'ar' ? <ArrowRight className="h-3.5 w-3.5" /> : <ArrowLeft className="h-3.5 w-3.5" />}
                       {t.allGames}
@@ -695,7 +774,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={handlePublishClick}
-                      className="liquid-pill-active inline-flex min-h-[36px] items-center gap-1 rounded-full px-4 text-xs font-bold"
+                      className="bg-white/92 dark:bg-violet-500/25 border border-white dark:border-white/15 inline-flex min-h-[36px] items-center gap-1 rounded-full px-4 text-xs font-bold text-[#2b2042] dark:text-white shadow-sm transition-transform active:scale-95"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       {t.navPublish}
@@ -704,7 +783,7 @@ export default function App() {
                 </div>
 
                 {/* Game Sub-filter tabs (All · Screenshots · Builds · Art) */}
-                <div className="no-scrollbar flex items-center gap-2 overflow-x-auto">
+                <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-0.5">
                   {(['all', 'screenshots', 'builds', 'art'] as const).map((sub) => {
                     const label =
                       sub === 'all'
@@ -719,10 +798,10 @@ export default function App() {
                         key={sub}
                         type="button"
                         onClick={() => setGameSubFilter(sub)}
-                        className={`min-h-[32px] shrink-0 rounded-full px-4 text-xs font-bold transition-all ${
+                        className={`min-h-[34px] shrink-0 rounded-full px-4 text-xs font-bold transition-all active:scale-95 ${
                           gameSubFilter === sub
                             ? 'liquid-pill-active'
-                            : 'liquid-glass-subtle text-[#5c5079] dark:text-violet-200'
+                            : 'liquid-glass-subtle text-[#3f335c] dark:text-violet-200'
                         }`}
                       >
                         {label}
@@ -733,10 +812,10 @@ export default function App() {
               </div>
             )}
 
-            {/* Pinterest-Style Masonry Grid */}
+            {/* Posts Feed: Game Category (1 featured hero + 2-col grid) OR Home (single-col editorial mobile, Masonry desktop) */}
             {loadingPosts ? (
-              <div className="masonry-columns">
-                {[1.3, 0.85, 1.5, 1.0, 1.25, 0.8].map((ratio, idx) => (
+              <div className={selectedGame ? 'space-y-3.5' : 'home-feed-grid'}>
+                {[1.3, 0.85, 1.5, 1.0].map((ratio, idx) => (
                   <div
                     key={idx}
                     className="masonry-item liquid-glass animate-pulse rounded-[24px]"
@@ -745,31 +824,141 @@ export default function App() {
                 ))}
               </div>
             ) : posts.length === 0 ? (
-              <div className="liquid-glass rounded-[30px] px-6 py-16 text-center">
-                <Gamepad2 className="mx-auto h-10 w-10 text-[#c06cf2]" />
-                <h2 className="mt-3 text-lg font-extrabold text-[#1e1633] dark:text-white">{t.emptyPostsTitle}</h2>
+              <div className="liquid-glass rounded-[30px] px-6 py-12 text-center">
+                <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-[22px] bg-gradient-to-br from-[#f472b6]/20 via-[#c084fc]/20 to-[#7cc4ff]/25 text-[#c026d3] dark:text-pink-300 shadow-inner">
+                  <Gamepad2 className="h-8 w-8" />
+                </div>
+                <h2 className="mt-4 text-lg font-extrabold text-[#1e1633] dark:text-white">
+                  {feedMode === 'following' && selectedGameId === 'all'
+                    ? !currentUser
+                      ? t.signInPromptTitle
+                      : t.followingEmptyTitle
+                    : debouncedQuery || selectedGameId !== 'all'
+                    ? t.emptyPostsTitle
+                    : t.beFirstTitle}
+                </h2>
                 <p className="mx-auto mt-1.5 max-w-md text-sm text-[#6c618a] dark:text-violet-200/80">
-                  {t.emptyPostsBody}
+                  {feedMode === 'following' && selectedGameId === 'all'
+                    ? !currentUser
+                      ? t.signInToFollowFeed
+                      : t.followingEmptyBody
+                    : debouncedQuery || selectedGameId !== 'all'
+                    ? t.emptyPostsBody
+                    : t.beFirstBody}
                 </p>
-                <button
-                  type="button"
-                  onClick={handlePublishClick}
-                  className="liquid-btn-primary mt-5 inline-flex min-h-[46px] items-center gap-2 rounded-full px-6 text-sm font-bold"
-                >
-                  <Plus className="h-4 w-4" />
-                  {t.publishFirst}
-                </button>
+
+                {feedMode === 'following' && !currentUser ? (
+                  <button
+                    type="button"
+                    onClick={() => setAuthOpen(true)}
+                    className="liquid-btn-primary mt-5 inline-flex min-h-[46px] items-center gap-2 rounded-full px-6 text-sm font-bold"
+                  >
+                    {t.goSignIn}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handlePublishClick}
+                    className="liquid-btn-primary mt-5 inline-flex min-h-[46px] items-center gap-2 rounded-full px-6 text-sm font-bold"
+                  >
+                    <Plus className="h-4 w-4" />
+                    {t.publishFirst}
+                  </button>
+                )}
+
+                {feedMode === 'following' && suggestedUsers.length > 0 && (
+                  <div className="mt-8 border-t border-white/60 pt-6 dark:border-white/10">
+                    <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide text-[#6c618a] dark:text-violet-200/80">
+                      {t.suggestedCreators}
+                    </h3>
+                    <div className="mx-auto grid max-w-xl grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      {suggestedUsers.map((creator) => (
+                        <div
+                          key={creator.id}
+                          className="liquid-glass-subtle flex items-center justify-between gap-2.5 rounded-2xl p-3 text-start"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => openAuthorProfile(creator.id)}
+                            className="flex min-w-0 items-center gap-2.5"
+                          >
+                            <Avatar src={creator.avatarUrl} name={creator.displayName} size={38} />
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-bold text-[#1e1633] dark:text-white">
+                                {creator.displayName}
+                              </p>
+                              <p dir="ltr" className="truncate text-[11px] text-[#7a6f99] text-start">
+                                @{creator.username}
+                              </p>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleFollowProfile(creator.id)}
+                            className={`min-h-[32px] shrink-0 rounded-full px-3.5 text-[11px] font-bold transition-all active:scale-95 ${
+                              creator.isFollowing
+                                ? 'liquid-glass-subtle text-[#2b2042] dark:text-white'
+                                : 'liquid-pill-active'
+                            }`}
+                          >
+                            {creator.isFollowing ? t.following : t.follow}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : selectedGame ? (
+              <div className="space-y-3.5">
+                {/* Featured First Post matching bottom-left screen 5 */}
+                <MasonryPostCard
+                  post={posts[0]}
+                  lang={lang}
+                  featured
+                  isOwnPost={currentUser?.id === posts[0].author.id}
+                  onOpen={(p) => setDetailPostId(p.id)}
+                  onToggleLike={(p) => void handleToggleLike(p)}
+                  onToggleSave={(p) => void handleToggleSave(p)}
+                  onToggleFollow={(uid) => void handleToggleFollowProfile(uid)}
+                  onSelectGame={openGameSection}
+                  onSelectAuthor={openAuthorProfile}
+                  onShare={(p) => void handleSharePost(p)}
+                />
+
+                {/* Remaining Posts in 2-Column Grid on mobile */}
+                {posts.length > 1 && (
+                  <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4 md:gap-4">
+                    {posts.slice(1).map((post) => (
+                      <MasonryPostCard
+                        key={post.id}
+                        post={post}
+                        lang={lang}
+                        compact
+                        isOwnPost={currentUser?.id === post.author.id}
+                        onOpen={(p) => setDetailPostId(p.id)}
+                        onToggleLike={(p) => void handleToggleLike(p)}
+                        onToggleSave={(p) => void handleToggleSave(p)}
+                        onSelectGame={openGameSection}
+                        onSelectAuthor={openAuthorProfile}
+                        onShare={(p) => void handleSharePost(p)}
+                      />
+                    ))}
+                  </div>
+                )}
               </div>
             ) : (
-              <div className="masonry-columns">
+              <div className="home-feed-grid">
                 {posts.map((post) => (
                   <MasonryPostCard
                     key={post.id}
                     post={post}
                     lang={lang}
+                    isOwnPost={currentUser?.id === post.author.id}
                     onOpen={(p) => setDetailPostId(p.id)}
                     onToggleLike={(p) => void handleToggleLike(p)}
                     onToggleSave={(p) => void handleToggleSave(p)}
+                    onToggleFollow={(uid) => void handleToggleFollowProfile(uid)}
                     onSelectGame={openGameSection}
                     onSelectAuthor={openAuthorProfile}
                     onShare={(p) => void handleSharePost(p)}
@@ -784,6 +973,7 @@ export default function App() {
           <ExploreView
             games={games}
             lang={lang}
+            onBack={() => setActiveTab('home')}
             onSelectGame={openGameSection}
             onOpenAddGame={() => {
               if (!currentUser) {
@@ -922,8 +1112,11 @@ export default function App() {
         onAuthenticated={(user) => {
           setCurrentUser(user);
           setUnreadCount(user.unreadNotificationsCount);
+          setViewingUserId(null);
+          setActiveTab('home');
           void loadPosts();
           void loadNotifications();
+          void loadSuggestedUsers();
         }}
       />
 

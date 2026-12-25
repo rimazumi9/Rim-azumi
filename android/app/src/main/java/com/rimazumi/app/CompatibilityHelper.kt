@@ -48,6 +48,37 @@ object CompatibilityHelper {
     }
 
     /**
+     * Returns WRITE_EXTERNAL_STORAGE only on Android 6.0–9 (API 23–28).
+     * Android 10+ saves directly via MediaStore scoped storage with no storage permission.
+     */
+    fun requiredImageWritePermissions(): Array<String> {
+        return if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            emptyArray()
+        }
+    }
+
+    /**
+     * Returns true when runtime CAMERA permission is not yet granted.
+     */
+    fun needsCameraPermission(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) != PackageManager.PERMISSION_GRANTED
+    }
+
+    /**
+     * Returns true when at least one required media read permission is missing.
+     */
+    fun needsMediaReadPermission(context: Context): Boolean {
+        return requiredImageReadPermissions().any { perm ->
+            ContextCompat.checkSelfPermission(context, perm) != PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    /**
      * Returns true when notification runtime permission prompt is required and not yet granted.
      */
     fun needsNotificationPermission(context: Context): Boolean {

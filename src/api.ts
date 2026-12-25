@@ -2,6 +2,7 @@ import { localApi } from './localStore';
 import type {
   CommentItem,
   CurrentUser,
+  FeedMode,
   GameCategory,
   NotificationItem,
   OAuthProviderStatus,
@@ -138,6 +139,10 @@ export const api = {
     setSessionToken(null);
     return res;
   },
+  getSuggestedUsers: () =>
+    isStandaloneEmbeddedApp()
+      ? localApi.getSuggestedUsers()
+      : apiFetch<{ users: PublicUser[] }>('/api/users/suggested'),
   getUserProfile: (id: string) =>
     isStandaloneEmbeddedApp()
       ? localApi.getUserProfile(id)
@@ -175,13 +180,14 @@ export const api = {
           method: 'POST',
           body: JSON.stringify({ dataUrl }),
         }),
-  getPosts: (params: { gameId?: string; q?: string; sort?: 'latest' | 'trending'; authorId?: string }) => {
+  getPosts: (params: { gameId?: string; q?: string; sort?: 'latest' | 'trending'; authorId?: string; feed?: FeedMode }) => {
     if (isStandaloneEmbeddedApp()) return localApi.getPosts(params);
     const qs = new URLSearchParams();
     if (params.gameId && params.gameId !== 'all') qs.set('gameId', params.gameId);
     if (params.q?.trim()) qs.set('q', params.q.trim());
     if (params.sort) qs.set('sort', params.sort);
     if (params.authorId) qs.set('authorId', params.authorId);
+    if (params.feed) qs.set('feed', params.feed);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiFetch<{ posts: PostItem[] }>(`/api/posts${suffix}`);
   },

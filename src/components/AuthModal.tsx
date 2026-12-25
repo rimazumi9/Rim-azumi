@@ -15,8 +15,6 @@ interface AuthModalProps {
 
 type ProviderId = 'google' | 'facebook' | 'x';
 
-const AUTH_BG = '/src/assets/images/game_minecraft_castle_1798194856595.webp';
-
 export function AuthModal({ open, lang, onClose, onAuthenticated }: AuthModalProps) {
   const t = getTranslations(lang);
   const [showEmailForm, setShowEmailForm] = useState(false);
@@ -147,66 +145,66 @@ export function AuthModal({ open, lang, onClose, onAuthenticated }: AuthModalPro
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#23183c]/45 p-4 backdrop-blur-md"
+      className="fixed inset-0 z-50 flex items-stretch justify-center bg-[#23183c]/45 p-0 backdrop-blur-md sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
-        className="animate-fade-up relative w-full max-w-md max-h-[92vh] overflow-hidden overflow-y-auto rounded-[34px] border border-white/75 shadow-[0_32px_70px_rgba(74,40,136,0.34)]"
+        className="animate-fade-up relative flex h-[100dvh] w-full flex-col overflow-hidden overflow-y-auto rounded-none border-0 shadow-[0_32px_70px_rgba(74,40,136,0.34)] sm:h-auto sm:max-h-[92vh] sm:max-w-md sm:rounded-[34px] sm:border sm:border-white/75"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Dreamy pastel castle sky backdrop inside the card */}
-        <img
-          src={AUTH_BG}
-          alt=""
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 h-full w-full object-cover blur-[5px] scale-105"
-        />
+        {/* Pure CSS luminous pastel aurora backdrop */}
         <div
-          className="pointer-events-none absolute inset-0"
+          aria-hidden="true"
+          className="pointer-events-none fixed sm:absolute inset-0"
           style={{
             background:
-              'linear-gradient(180deg, rgba(160,152,248,0.68) 0%, rgba(212,175,248,0.66) 46%, rgba(130,174,242,0.78) 100%)',
+              'radial-gradient(circle at 18% 15%, rgba(255, 200, 236, 0.9) 0%, rgba(255, 200, 236, 0) 52%), radial-gradient(circle at 86% 26%, rgba(160, 214, 255, 0.9) 0%, rgba(160, 214, 255, 0) 56%), linear-gradient(180deg, #988df2 0%, #c8a2f5 48%, #77a3f0 100%)',
           }}
         />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed sm:absolute -top-20 -end-16 h-60 w-60 rounded-full bg-white/30 blur-3xl"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed sm:absolute bottom-8 -start-12 h-56 w-56 rounded-full bg-pink-200/35 blur-3xl"
+        />
 
-        <div className="relative z-10 p-6 sm:p-7">
+        <div className="relative z-10 flex min-h-full flex-1 flex-col justify-between px-6 pb-7 pt-10 sm:p-7 pt-safe pb-safe">
           <button
             type="button"
             onClick={onClose}
             aria-label={t.close}
-            className="absolute top-4 end-4 flex h-10 w-10 items-center justify-center rounded-full border border-white/60 bg-white/30 text-white backdrop-blur-xl transition-transform hover:bg-white/45 active:scale-95"
+            className="absolute top-4 end-4 flex h-10 w-10 items-center justify-center rounded-full border border-white/60 bg-white/28 text-white backdrop-blur-xl transition-transform hover:bg-white/45 active:scale-95"
           >
             <X className="h-4.5 w-4.5" />
           </button>
 
-          {/* Crown + Brand + Avatar preview matching reference screen 2 */}
-          <div className="flex flex-col items-center text-center">
-            <BrandCrownIcon size={40} />
+          {/* Crown + Brand + Liquid Glass Medallion */}
+          <div className="flex flex-col items-center pt-4 text-center sm:pt-1">
             <h2
               dir="ltr"
-              className="font-display mt-1.5 text-3xl font-extrabold tracking-[0.12em] text-white drop-shadow-[0_4px_16px_rgba(88,52,162,0.35)]"
+              className="font-display mt-2 text-[34px] font-extrabold tracking-[0.1em] text-white drop-shadow-[0_4px_16px_rgba(88,52,162,0.35)]"
             >
               RIM AZUMI
             </h2>
             <p className="mt-1 text-xs font-semibold text-white/95 drop-shadow-sm">{t.authSubtitle}</p>
 
-            <div className="mt-4 h-24 w-24 overflow-hidden rounded-full border-[3px] border-white/90 bg-white/40 p-1 shadow-[0_12px_30px_rgba(92,58,164,0.28)] backdrop-blur-xl">
-              <img
-                src={AUTH_BG}
-                alt="RIM AZUMI"
-                className="h-full w-full rounded-full object-cover"
-              />
+            <div className="mt-6 flex h-28 w-28 items-center justify-center rounded-full border-[3px] border-white/85 bg-white/25 shadow-[0_14px_34px_rgba(92,58,164,0.34),0_0_24px_rgba(255,255,255,0.45),inset_0_2px_16px_rgba(255,255,255,0.5)] backdrop-blur-2xl sm:mt-4 sm:h-24 sm:w-24">
+              <div className="drop-shadow-[0_4px_14px_rgba(255,200,92,0.75)]">
+                <BrandCrownIcon size={54} golden />
+              </div>
             </div>
           </div>
 
           {!showEmailForm ? (
-            <div className="mt-6 space-y-2.5">
+            <div className="mt-auto pt-8 space-y-3 sm:mt-6 sm:pt-0 sm:space-y-2.5">
               {/* Google Pill Button */}
               <button
                 type="button"
                 disabled={oauthBusy !== null}
                 onClick={() => void handleOAuthClick('google')}
-                className="flex min-h-[48px] w-full items-center justify-center gap-3 rounded-full border border-white/90 bg-white/88 px-5 text-sm font-semibold text-slate-800 shadow-[0_8px_22px_rgba(74,40,136,0.14)] backdrop-blur-xl transition-all hover:bg-white active:scale-[0.985] disabled:opacity-60"
+                className="flex min-h-[52px] sm:min-h-[48px] w-full items-center justify-center gap-3 rounded-full border border-white/90 bg-white/90 px-5 text-sm font-semibold text-slate-800 shadow-[0_8px_22px_rgba(74,40,136,0.14)] backdrop-blur-xl transition-all hover:bg-white active:scale-[0.985] disabled:opacity-60"
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
                   <path fill="#4285F4" d="M23.49 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.44a5.51 5.51 0 0 1-2.39 3.62v3h3.87c2.26-2.08 3.57-5.15 3.57-8.83z" />
@@ -222,7 +220,7 @@ export function AuthModal({ open, lang, onClose, onAuthenticated }: AuthModalPro
                 type="button"
                 disabled={oauthBusy !== null}
                 onClick={() => void handleOAuthClick('facebook')}
-                className="flex min-h-[48px] w-full items-center justify-center gap-3 rounded-full border border-white/90 bg-white/88 px-5 text-sm font-semibold text-slate-800 shadow-[0_8px_22px_rgba(74,40,136,0.14)] backdrop-blur-xl transition-all hover:bg-white active:scale-[0.985] disabled:opacity-60"
+                className="flex min-h-[52px] sm:min-h-[48px] w-full items-center justify-center gap-3 rounded-full border border-white/90 bg-white/90 px-5 text-sm font-semibold text-slate-800 shadow-[0_8px_22px_rgba(74,40,136,0.14)] backdrop-blur-xl transition-all hover:bg-white active:scale-[0.985] disabled:opacity-60"
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
                   <path fill="#1877F2" d="M24 12a12 12 0 1 0-13.88 11.86v-8.39H7.08V12h3.04V9.36c0-3 1.79-4.66 4.53-4.66 1.31 0 2.68.23 2.68.23v2.95h-1.51c-1.49 0-1.95.92-1.95 1.87V12h3.32l-.53 3.47h-2.79v8.39A12 12 0 0 0 24 12z" />
@@ -235,7 +233,7 @@ export function AuthModal({ open, lang, onClose, onAuthenticated }: AuthModalPro
                 type="button"
                 disabled={oauthBusy !== null}
                 onClick={() => void handleOAuthClick('x')}
-                className="flex min-h-[48px] w-full items-center justify-center gap-3 rounded-full border border-white/90 bg-white/88 px-5 text-sm font-semibold text-slate-800 shadow-[0_8px_22px_rgba(74,40,136,0.14)] backdrop-blur-xl transition-all hover:bg-white active:scale-[0.985] disabled:opacity-60"
+                className="flex min-h-[52px] sm:min-h-[48px] w-full items-center justify-center gap-3 rounded-full border border-white/90 bg-white/90 px-5 text-sm font-semibold text-slate-800 shadow-[0_8px_22px_rgba(74,40,136,0.14)] backdrop-blur-xl transition-all hover:bg-white active:scale-[0.985] disabled:opacity-60"
               >
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                   <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
@@ -243,7 +241,7 @@ export function AuthModal({ open, lang, onClose, onAuthenticated }: AuthModalPro
                 <span>{oauthBusy === 'x' ? t.loading : t.continueX}</span>
               </button>
 
-              <div className="my-3 flex items-center gap-3 text-xs font-medium text-white/90">
+              <div className="my-2 flex items-center gap-3 text-xs font-medium text-white/90">
                 <div className="h-px flex-1 bg-white/45" />
                 <span>{t.orEmail}</span>
                 <div className="h-px flex-1 bg-white/45" />
@@ -255,7 +253,7 @@ export function AuthModal({ open, lang, onClose, onAuthenticated }: AuthModalPro
                   setMode('register');
                   setShowEmailForm(true);
                 }}
-                className="flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-full border border-white/85 bg-white/28 px-5 text-sm font-semibold text-white backdrop-blur-xl transition-all hover:bg-white/40 active:scale-[0.985]"
+                className="flex min-h-[52px] sm:min-h-[48px] w-full items-center justify-center gap-2.5 rounded-full border border-white/85 bg-white/28 px-5 text-sm font-semibold text-white backdrop-blur-xl transition-all hover:bg-white/40 active:scale-[0.985]"
               >
                 <Mail className="h-4.5 w-4.5" />
                 <span>{t.signUp}</span>
@@ -267,13 +265,17 @@ export function AuthModal({ open, lang, onClose, onAuthenticated }: AuthModalPro
                   setMode('login');
                   setShowEmailForm(true);
                 }}
-                className="flex min-h-[40px] w-full items-center justify-center text-xs font-semibold text-white/95 hover:underline"
+                className="flex min-h-[36px] w-full items-center justify-center text-xs font-semibold text-white/95 hover:underline"
               >
                 {t.signIn}
               </button>
+
+              <p className="pt-2 text-center text-[11px] leading-relaxed text-white/80">
+                {t.termsNote}
+              </p>
             </div>
           ) : (
-            <div className="mt-5 rounded-[26px] border border-white/75 bg-white/78 p-4 shadow-lg backdrop-blur-2xl">
+            <div className="mt-auto rounded-[26px] border border-white/75 bg-white/82 p-4 shadow-lg backdrop-blur-2xl sm:mt-5">
               <div className="mb-3.5 grid grid-cols-2 rounded-full bg-violet-100/80 p-1">
                 <button
                   type="button"

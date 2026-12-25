@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Settings, User as UserIcon, Lock, ArrowRight, ArrowLeft, BadgeCheck } from 'lucide-react';
+import { Settings, User as UserIcon, Lock, ArrowRight, ArrowLeft, BadgeCheck, Heart } from 'lucide-react';
 import { getTranslations } from '../i18n';
 import type { CurrentUser, Language, PostItem, PublicUser } from '../types';
 import { Avatar } from './Avatar';
@@ -49,29 +49,50 @@ export function ProfileView({
 
   if (!isViewingOther && !currentUser) {
     return (
-      <div className="animate-page-enter liquid-glass mx-auto mt-10 max-w-md rounded-[32px] p-8 text-center">
-        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-br from-[#f472b6]/25 via-[#c084fc]/25 to-[#7cc4ff]/25 text-[#9333ea] dark:text-pink-300">
-          <UserIcon className="h-7 w-7" />
-        </div>
-        <h2 className="mt-4 text-lg font-extrabold text-[#1e1633] dark:text-white">{t.signInPromptTitle}</h2>
-        <p className="mt-2 text-sm text-[#6c618a] dark:text-violet-200/80">{t.signInPromptBody}</p>
-        <div className="mt-5 flex flex-col gap-2.5">
+      <section className="animate-page-enter space-y-5">
+        <div className="flex items-center justify-between pt-1">
           <button
             type="button"
-            onClick={onRequireAuth}
-            className="liquid-btn-primary min-h-[48px] rounded-full px-6 text-sm font-bold"
+            onClick={onBackToOwn}
+            aria-label={t.back}
+            className="liquid-glass-subtle flex h-10 w-10 items-center justify-center rounded-full text-[#2b2042] dark:text-white"
           >
-            {t.goSignIn}
+            {lang === 'ar' ? <ArrowRight className="h-5 w-5" /> : <ArrowLeft className="h-5 w-5" />}
           </button>
           <button
             type="button"
             onClick={onOpenSettings}
-            className="liquid-glass-subtle min-h-[44px] rounded-full px-6 text-sm font-semibold text-[#3f335c] dark:text-white"
+            aria-label={t.settings}
+            className="liquid-glass-subtle flex h-10 w-10 items-center justify-center rounded-full text-[#2b2042] dark:text-white"
           >
-            {t.settings}
+            <Settings className="h-5 w-5" />
           </button>
         </div>
-      </div>
+
+        <div className="liquid-glass mx-auto mt-6 max-w-md rounded-[32px] p-8 text-center">
+          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-br from-[#f472b6]/25 via-[#c084fc]/25 to-[#7cc4ff]/25 text-[#9333ea] dark:text-pink-300">
+            <UserIcon className="h-7 w-7" />
+          </div>
+          <h2 className="mt-4 text-lg font-extrabold text-[#1e1633] dark:text-white">{t.signInPromptTitle}</h2>
+          <p className="mt-2 text-sm text-[#6c618a] dark:text-violet-200/80">{t.signInPromptBody}</p>
+          <div className="mt-5 flex flex-col gap-2.5">
+            <button
+              type="button"
+              onClick={onRequireAuth}
+              className="liquid-btn-primary min-h-[48px] rounded-full px-6 text-sm font-bold"
+            >
+              {t.goSignIn}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="liquid-glass-subtle min-h-[44px] rounded-full px-6 text-sm font-semibold text-[#3f335c] dark:text-white"
+            >
+              {t.settings}
+            </button>
+          </div>
+        </div>
+      </section>
     );
   }
 
@@ -87,63 +108,63 @@ export function ProfileView({
 
   return (
     <section className="animate-page-enter mx-auto max-w-4xl space-y-5">
-      {/* Top Action Strip matching reference Profile screen */}
-      <div className="flex items-center justify-between">
-        {isViewingOther ? (
-          <button
-            type="button"
-            onClick={onBackToOwn}
-            className="liquid-glass-subtle flex h-10 w-10 items-center justify-center rounded-full text-[#2b2042] dark:text-white"
-          >
-            {lang === 'ar' ? <ArrowRight className="h-4.5 w-4.5" /> : <ArrowLeft className="h-4.5 w-4.5" />}
-          </button>
-        ) : (
-          <div className="w-10" />
-        )}
+      {/* Top Action Strip matching reference Profile screen 8 */}
+      <div className="flex items-center justify-between pt-1">
+        <button
+          type="button"
+          onClick={onBackToOwn}
+          aria-label={t.back}
+          className="liquid-glass-subtle flex h-10 w-10 items-center justify-center rounded-full text-[#2b2042] dark:text-white transition-transform active:scale-95"
+        >
+          {lang === 'ar' ? <ArrowRight className="h-5 w-5" /> : <ArrowLeft className="h-5 w-5" />}
+        </button>
 
-        {isOwn && (
+        {isOwn ? (
           <button
             type="button"
             onClick={onOpenSettings}
             aria-label={t.settings}
-            className="liquid-glass-subtle flex h-10 w-10 items-center justify-center rounded-full text-[#2b2042] dark:text-white"
+            className="liquid-glass-subtle flex h-10 w-10 items-center justify-center rounded-full text-[#2b2042] dark:text-white transition-transform active:scale-95"
           >
             <Settings className="h-5 w-5" />
           </button>
+        ) : (
+          <div className="w-10" />
         )}
       </div>
 
       {/* Centered Reference Profile Header */}
       <div className="flex flex-col items-center text-center">
         <div className="relative">
-          <div className="avatar-ring-gradient rounded-full shadow-[0_14px_34px_rgba(240,79,166,0.22)]">
+          <div className="avatar-ring-gradient rounded-full shadow-[0_14px_34px_rgba(240,79,166,0.24)]">
             <Avatar
               src={profile.avatarUrl}
               name={profile.displayName}
-              size={104}
+              size={112}
               className="ring-[3px] ring-white dark:ring-[#18112a]"
             />
           </div>
-          <span className="absolute bottom-1 end-1 flex h-6 w-6 items-center justify-center rounded-full bg-white dark:bg-[#1f1734] shadow-sm">
-            <BadgeCheck className="h-5 w-5 fill-[#f04fa6] text-white" />
+          <span className="absolute bottom-1 end-1 flex h-7 w-7 items-center justify-center rounded-full bg-white dark:bg-[#1f1734] shadow-sm">
+            <BadgeCheck className="h-5.5 w-5.5 fill-[#f04fa6] text-white" />
           </span>
         </div>
 
-        <h1 className="mt-3.5 text-2xl font-extrabold text-[#1e1633] dark:text-white">
-          {profile.displayName}
+        <h1 className="mt-3.5 inline-flex items-center gap-1.5 text-[22px] font-extrabold text-[#1e1633] dark:text-white">
+          <span>{profile.displayName}</span>
+          <Heart className="h-4.5 w-4.5 fill-[#f04fa6] text-[#f04fa6]" />
         </h1>
         <p dir="ltr" className="text-xs font-semibold text-[#7a6f99] dark:text-violet-200/75">
           @{profile.username}
         </p>
 
         {profile.bio && (
-          <p className="mt-2.5 max-w-md text-xs leading-relaxed text-[#5c5079] dark:text-violet-100/85">
+          <p className="mt-2 max-w-md text-xs leading-relaxed text-[#5c5079] dark:text-violet-100/85">
             {profile.bio}
           </p>
         )}
 
-        {/* 3-Column Bold Centered Stats matching reference */}
-        <div className="mt-5 grid w-full max-w-xs grid-cols-3 gap-2 tabular-nums">
+        {/* 3-Column Bold Centered Stats matching reference screen 8 */}
+        <div className="mt-4 grid w-full max-w-xs grid-cols-3 gap-2 tabular-nums">
           <div>
             <p className="text-xl font-extrabold text-[#1e1633] dark:text-white">{profile.followersCount}</p>
             <p className="text-[11px] font-medium text-[#7a6f99] dark:text-violet-200/70">{t.followers}</p>
@@ -159,7 +180,7 @@ export function ProfileView({
         </div>
 
         {/* Full-Width Frosted Edit Profile / Follow Pill Button */}
-        <div className="mt-5 w-full max-w-sm">
+        <div className="mt-4 w-full max-w-sm">
           {isOwn ? (
             <button
               type="button"
@@ -183,7 +204,7 @@ export function ProfileView({
       </div>
 
       {/* 3 Underline Tabs: Posts · Saved · Liked */}
-      <div className="flex items-center justify-center gap-8 border-b border-violet-200/70 dark:border-white/10 pt-1">
+      <div className="grid grid-cols-3 border-b border-violet-200/70 dark:border-white/10 pt-1">
         {(['posts', 'saved', 'liked'] as const).map((key) => {
           const active = tab === key;
           const label = key === 'posts' ? t.profilePosts : key === 'saved' ? t.profileSaved : t.profileLiked;
@@ -192,20 +213,20 @@ export function ProfileView({
               key={key}
               type="button"
               onClick={() => setTab(key)}
-              className={`relative pb-3 text-sm font-bold transition-colors ${
+              className={`relative pb-3 text-center text-sm font-bold transition-colors ${
                 active ? 'text-[#1e1633] dark:text-white' : 'text-[#7a6f99] dark:text-violet-200/65'
               }`}
             >
               {label}
               {active && (
-                <span className="absolute inset-x-0 bottom-0 h-[3px] rounded-full bg-gradient-to-r from-[#f04fa6] to-[#9c7dff]" />
+                <span className="absolute inset-x-6 bottom-0 h-[3px] rounded-full bg-gradient-to-r from-[#f04fa6] to-[#9c7dff]" />
               )}
             </button>
           );
         })}
       </div>
 
-      {/* Gallery Grid */}
+      {/* Reference 3-Column Tight Photo Grid (screen 8) */}
       {hideOtherPrivate ? (
         <div className="liquid-glass rounded-[28px] py-14 text-center">
           <Lock className="mx-auto h-7 w-7 text-violet-400" />
@@ -216,13 +237,13 @@ export function ProfileView({
           {tab === 'posts' ? t.noProfilePosts : tab === 'saved' ? t.noSavedPosts : t.noLikedPosts}
         </div>
       ) : (
-        <div className="masonry-columns">
+        <div className="grid grid-cols-3 gap-2 sm:gap-3">
           {activeList.map((post) => (
             <MasonryPostCard
               key={post.id}
               post={post}
               lang={lang}
-              compact
+              gridTile
               onOpen={onOpenPost}
               onToggleLike={onToggleLike}
               onToggleSave={onToggleSave}

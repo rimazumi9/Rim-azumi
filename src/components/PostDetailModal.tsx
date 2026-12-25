@@ -14,11 +14,12 @@ import {
   BadgeCheck,
   ArrowLeft,
   ArrowRight,
+  Download,
 } from 'lucide-react';
 import { api } from '../api';
 import { formatRelativeTime, getTranslations } from '../i18n';
 import type { CommentItem, CurrentUser, Language, PostItem } from '../types';
-import { shareTextNatively } from '../utils/platform';
+import { downloadImageNatively, shareTextNatively } from '../utils/platform';
 import { Avatar } from './Avatar';
 
 interface PostDetailModalProps {
@@ -58,6 +59,7 @@ export function PostDetailModal({
   const [sendingComment, setSendingComment] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
 
   useEffect(() => {
@@ -144,6 +146,17 @@ export function PostDetailModal({
     window.setTimeout(() => setCopied(false), 1800);
   };
 
+  const handleDownload = async () => {
+    if (!post || downloading) return;
+    setDownloading(true);
+    try {
+      const ok = await downloadImageNatively(post.imageUrl, post.title || `rim_azumi_${post.id}`);
+      onNotify(ok ? t.imageSaved : t.downloadFailed);
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   const handleAddComment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!post || !commentText.trim()) return;
@@ -195,22 +208,44 @@ export function PostDetailModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-[#23183c]/50 p-0 backdrop-blur-md sm:items-center sm:p-5"
+      className="fixed inset-0 z-50 flex items-stretch justify-center bg-[#23183c]/50 p-0 backdrop-blur-md sm:items-center sm:p-5"
       onClick={onClose}
     >
       <div
-        className="animate-fade-up liquid-glass-strong relative flex max-h-[95vh] w-full max-w-5xl flex-col overflow-hidden rounded-t-[32px] sm:rounded-[32px] lg:flex-row"
+        className="animate-fade-up liquid-glass-strong relative flex h-[100dvh] w-full max-w-5xl flex-col overflow-hidden rounded-none border-0 sm:h-auto sm:max-h-[92vh] sm:rounded-[32px] sm:border lg:flex-row"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Floating back & close controls matching reference */}
+        {/* Floating back & share controls matching reference screen 6 */}
         <button
           type="button"
           onClick={onClose}
           aria-label={t.close}
-          className="absolute top-3.5 start-3.5 z-20 flex h-10 w-10 items-center justify-center rounded-full border border-white/70 bg-white/45 text-white backdrop-blur-xl shadow-md transition-transform active:scale-95 lg:hidden"
+          className="absolute top-4 start-4 z-20 flex h-10 w-10 items-center justify-center rounded-full border border-white/65 bg-white/35 text-white backdrop-blur-xl shadow-md transition-transform active:scale-95 lg:hidden"
         >
           {lang === 'ar' ? <ArrowRight className="h-5 w-5" /> : <ArrowLeft className="h-5 w-5" />}
         </button>
+
+        {post && (
+          <div className="absolute top-4 end-4 z-20 flex items-center gap-2 lg:hidden">
+            <button
+              type="button"
+              disabled={downloading}
+              onClick={() => void handleDownload()}
+              aria-label={t.download}
+              className="flex h-10 w-10 items-center justify-center rounded-full border border-white/65 bg-white/35 text-white backdrop-blur-xl shadow-md transition-transform active:scale-95 disabled:opacity-60"
+            >
+              <Download className="h-4.5 w-4.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleShare()}
+              aria-label={t.share}
+              className="flex h-10 w-10 items-center justify-center rounded-full border border-white/65 bg-white/35 text-white backdrop-blur-xl shadow-md transition-transform active:scale-95"
+            >
+              {copied ? <Check className="h-4.5 w-4.5" /> : <Share2 className="h-4.5 w-4.5" />}
+            </button>
+          </div>
+        )}
 
         <button
           type="button"
@@ -227,15 +262,15 @@ export function PostDetailModal({
           </div>
         ) : (
           <>
-            {/* Media Frame */}
-            <div className="relative flex w-full shrink-0 items-center justify-center bg-[#1e1532]/15 dark:bg-black/35 lg:w-[55%] max-h-[45vh] lg:max-h-[90vh] overflow-hidden">
+            {/* Media Frame (~46% height on mobile matching reference screen 6) */}
+            <div className="relative flex w-full shrink-0 items-center justify-center bg-[#1e1532]/15 dark:bg-black/35 h-[46dvh] sm:h-auto sm:max-h-[45vh] lg:h-auto lg:w-[55%] lg:max-h-[90vh] overflow-hidden">
               {!imgFailed ? (
                 <img
                   src={post.imageUrl}
                   alt={post.title}
                   referrerPolicy="no-referrer"
                   onError={() => setImgFailed(true)}
-                  className="h-full max-h-[45vh] w-full object-cover sm:object-contain lg:max-h-[90vh]"
+                  className="h-full w-full object-cover sm:object-contain lg:max-h-[90vh]"
                 />
               ) : (
                 <div
@@ -248,8 +283,8 @@ export function PostDetailModal({
               )}
             </div>
 
-            {/* Frosted Lavender Sheet */}
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-gradient-to-b from-white/70 via-[#f6f1ff]/80 to-[#f3edff]/90 dark:from-[#1f1734]/85 dark:to-[#171128]/95">
+            {/* Overlapping Rounded Frosted Lavender Sheet matching reference screen 6 */}
+            <div className="relative z-10 -mt-6 flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[28px] border-t border-white/80 bg-gradient-to-b from-white/82 via-[#f6f1ff]/90 to-[#f0e8ff]/95 shadow-[0_-12px_32px_rgba(92,58,164,0.16)] backdrop-blur-2xl sm:mt-0 sm:rounded-none sm:border-t-0 dark:from-[#1f1734]/90 dark:to-[#171128]/95">
               <div className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">
                 {/* Author Row */}
                 <div className="flex items-center justify-between gap-3">
@@ -400,6 +435,17 @@ export function PostDetailModal({
                       }`}
                     />
                     {post.savesCount}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={downloading}
+                    onClick={() => void handleDownload()}
+                    aria-label={t.download}
+                    className="liquid-pill-active inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3.5 text-xs font-bold transition-transform active:scale-95 disabled:opacity-60"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>{downloading ? t.downloading : t.download}</span>
                   </button>
 
                   <button

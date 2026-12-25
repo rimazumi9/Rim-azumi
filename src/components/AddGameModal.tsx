@@ -3,7 +3,7 @@ import { X, ImagePlus } from 'lucide-react';
 import { api } from '../api';
 import { getTranslations } from '../i18n';
 import type { GameCategory, Language } from '../types';
-import { compressImageForUpload } from '../utils/platform';
+import { compressImageForUpload, MAX_IMAGE_UPLOAD_BYTES } from '../utils/platform';
 
 const PALETTES = [
   { from: '#7CC6FE', to: '#F6B8CC' },
@@ -40,14 +40,14 @@ export function AddGameModal({
 
   const handleCoverFile = async (file: File | undefined) => {
     if (!file) return;
-    if (file.size > 15 * 1024 * 1024) {
+    if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
       setError(t.imageHint);
       return;
     }
     setUploading(true);
     setError('');
     try {
-      const { dataUrl } = await compressImageForUpload(file, 1080, 0.82);
+      const { dataUrl } = await compressImageForUpload(file, 2048, 0.94);
       const res = await api.uploadImage(dataUrl);
       setCoverUrl(res.url);
     } catch (err) {

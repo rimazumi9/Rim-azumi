@@ -220,8 +220,17 @@ body {
   100% { transform: scale(1); }
 }
 
+@keyframes twinkle {
+  0%, 100% { transform: scale(1) rotate(0deg); opacity: 0.9; }
+  50% { transform: scale(1.25) rotate(12deg); opacity: 1; }
+}
+
 .animate-glass-float {
   animation: glass-float 4s ease-in-out infinite;
+}
+
+.animate-twinkle {
+  animation: twinkle 2.4s ease-in-out infinite;
 }
 
 .animate-sheen {
@@ -253,6 +262,26 @@ body {
   scrollbar-width: none;
 }
 
+/* Home Feed: single-column full-width editorial cards on mobile (matching reference screen 3), Masonry on tablet/desktop */
+.home-feed-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+@media (min-width: 768px) {
+  .home-feed-grid {
+    display: block;
+    column-count: 3;
+    column-gap: 16px;
+  }
+}
+@media (min-width: 1180px) {
+  .home-feed-grid {
+    column-count: 4;
+    column-gap: 20px;
+  }
+}
+
 /* Responsive Pinterest Masonry Grid */
 .masonry-columns {
   column-count: 2;
@@ -274,8 +303,12 @@ body {
   break-inside: avoid;
   margin-bottom: 14px;
 }
+.home-feed-grid > .masonry-item {
+  margin-bottom: 0;
+}
 @media (min-width: 768px) {
-  .masonry-item {
+  .masonry-item,
+  .home-feed-grid > .masonry-item {
     margin-bottom: 18px;
   }
 }
@@ -283,6 +316,11 @@ body {
 .pb-safe {
   padding-bottom: 0.5rem;
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: 0.5rem;
+  padding-top: max(0.5rem, env(safe-area-inset-top));
 }
 
 /* Android 6–9 / legacy WebView fallback when backdrop-filter is unsupported */

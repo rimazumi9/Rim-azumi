@@ -5,12 +5,18 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Dialog
 import android.content.ActivityNotFoundException
+import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Message
+import android.provider.MediaStore
+import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -31,18 +37,25 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.webkit.WebViewAssetLoader
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 
 class MainActivity : AppCompatActivity() {
 
     companion object {
         const val LOCAL_HOST = "appassets.androidplatform.net"
         const val LOCAL_APP_URL = "https://$LOCAL_HOST/index.html"
+        private const val PREFS_NAME = "rim_azumi_prefs"
+        private const val KEY_INTRO_SEEN = "intro_seen_v1"
     }
 
     private lateinit var rootContainer: View
@@ -56,6 +69,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var assetLoader: WebViewAssetLoader
 
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingCameraUri: Uri? = null
+    private var pendingSaveRequest: Pair<String, String>? = null
     private var lastLoadedUrl: String = LOCAL_APP_URL
     private var isPageReady = false
     private var oauthPopupDialog: Dialog? = null
@@ -72,15 +87,18 @@ class MainActivity : AppCompatActivity() {
     ) { result ->
         val callback = fileUploadCallback ?: return@registerForActivityResult
         fileUploadCallback = null
+        val capturedUri = pendingCameraUri
+        pendingCameraUri = null
 
-        val uris = if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            val data = result.data!!
+        val uris = if (result.resultCode == Activity.RESULT_OK) {
+            val data = result.data
             when {
-                data.clipData != null -> {
+                data?.clipData != null -> {
                     val clip = data.clipData!!
                     Array(clip.itemCount) { index -> clip.getItemAt(index).uri }
                 }
-                data.data != null -> arrayOf(data.data!!)
+                data?.data != null -> arrayOf(data.data!!)
+                capturedUri != null -> arrayOf(capturedUri)
                 else -> emptyArray()
             }
         } else {
@@ -91,8 +109,24 @@ class MainActivity : AppCompatActivity() {
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { _ ->
-        // Permission outcome is reflected naturally on the next notification event.
+    ) { _ -> }
+
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    private val mediaPermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ -> }
+
+    private val writeStoragePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val req = pendingSaveRequest ?: return@registerForActivityResult
+        pendingSaveRequest = null
+        if (grants.values.all { it }) {
+            Thread { saveImageBytesToGallery(req.first, req.second) }.start()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -261,9 +295,15 @@ class MainActivity : AppCompatActivity() {
         webView.isVerticalScrollBarEnabled = false
         webView.isHorizontalScrollBarEnabled = false
 
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val nativeBridge = RimAzumiNativeBridge(
             context = this,
-            onRequestNotificationPermission = { maybeRequestNotifications() }
+            onRequestNotificationPermission = { maybeRequestNotifications() },
+            onRequestCameraPermission = { maybeRequestCamera() },
+            onRequestMediaPermissions = { maybeRequestMediaRead() },
+            onSaveImage = { urlOrDataUrl, fileName -> handleSaveImage(urlOrDataUrl, fileName) },
+            onHasSeenIntro = { prefs.getBoolean(KEY_INTRO_SEEN, false) },
+            onMarkIntroSeen = { prefs.edit().putBoolean(KEY_INTRO_SEEN, true).apply() }
         )
         webView.addJavascriptInterface(nativeBridge, "RimAzumiNative")
 
@@ -351,22 +391,35 @@ class MainActivity : AppCompatActivity() {
             ): Boolean {
                 fileUploadCallback?.onReceiveValue(null)
                 fileUploadCallback = filePathCallback
+                pendingCameraUri = null
 
-                val intent = try {
-                    fileChooserParams?.createIntent()
-                } catch (_: Exception) {
-                    null
-                } ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                val captureRequested = fileChooserParams?.isCaptureEnabled == true
+                val cameraIntent = createCameraCaptureIntent()
+
+                if (captureRequested && cameraIntent != null) {
+                    return try {
+                        fileChooserLauncher.launch(cameraIntent)
+                        true
+                    } catch (_: ActivityNotFoundException) {
+                        fileUploadCallback?.onReceiveValue(null)
+                        fileUploadCallback = null
+                        false
+                    }
+                }
+
+                val galleryIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "image/*"
                 }
 
-                if (intent.type.isNullOrBlank()) {
-                    intent.type = "image/*"
+                val chooser = Intent.createChooser(galleryIntent, getString(R.string.app_name)).apply {
+                    if (cameraIntent != null) {
+                        putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(cameraIntent))
+                    }
                 }
 
                 return try {
-                    fileChooserLauncher.launch(intent)
+                    fileChooserLauncher.launch(chooser)
                     true
                 } catch (_: ActivityNotFoundException) {
                     fileUploadCallback?.onReceiveValue(null)
@@ -528,6 +581,125 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         })
+    }
+
+    private fun createCameraCaptureIntent(): Intent? {
+        return try {
+            val captureIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+            if (captureIntent.resolveActivity(packageManager) == null) return null
+            val cameraDir = File(cacheDir, "camera").apply { mkdirs() }
+            val photoFile = File(cameraDir, "rim_azumi_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", photoFile)
+            pendingCameraUri = uri
+            captureIntent.putExtra(MediaStore.EXTRA_OUTPUT, uri)
+            captureIntent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            captureIntent
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun handleSaveImage(urlOrDataUrl: String, fileName: String): Boolean {
+        val writePerms = CompatibilityHelper.requiredImageWritePermissions()
+        if (writePerms.isNotEmpty()) {
+            val needsWrite = writePerms.any {
+                androidx.core.content.ContextCompat.checkSelfPermission(this, it) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            }
+            if (needsWrite) {
+                pendingSaveRequest = urlOrDataUrl to fileName
+                runOnUiThread { writeStoragePermissionLauncher.launch(writePerms) }
+                return true
+            }
+        }
+        return saveImageBytesToGallery(urlOrDataUrl, fileName)
+    }
+
+    private fun guessImageMime(fileName: String, urlOrDataUrl: String): String {
+        return when {
+            urlOrDataUrl.startsWith("data:image/jpeg") || fileName.endsWith(".jpg", true) || fileName.endsWith(".jpeg", true) -> "image/jpeg"
+            urlOrDataUrl.startsWith("data:image/webp") || fileName.endsWith(".webp", true) -> "image/webp"
+            urlOrDataUrl.startsWith("data:image/gif") || fileName.endsWith(".gif", true) -> "image/gif"
+            else -> "image/png"
+        }
+    }
+
+    private fun loadImageBytes(urlOrDataUrl: String): ByteArray? {
+        return try {
+            when {
+                urlOrDataUrl.startsWith("data:image/") -> {
+                    val base64Part = urlOrDataUrl.substringAfter("base64,", "")
+                    if (base64Part.isEmpty()) null else Base64.decode(base64Part, Base64.DEFAULT)
+                }
+                urlOrDataUrl.startsWith("https://$LOCAL_HOST/") -> {
+                    val rel = urlOrDataUrl.removePrefix("https://$LOCAL_HOST/").substringBefore('?')
+                    if (rel.contains("..")) return null
+                    assets.open("web/$rel").use { it.readBytes() }
+                }
+                urlOrDataUrl.startsWith("/") -> {
+                    val rel = urlOrDataUrl.trimStart('/').substringBefore('?')
+                    if (rel.contains("..")) return null
+                    assets.open("web/$rel").use { it.readBytes() }
+                }
+                urlOrDataUrl.startsWith("https://") || urlOrDataUrl.startsWith("http://") -> {
+                    val conn = (URL(urlOrDataUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 10000
+                        readTimeout = 20000
+                        instanceFollowRedirects = true
+                    }
+                    conn.inputStream.use { it.readBytes() }
+                }
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun saveImageBytesToGallery(urlOrDataUrl: String, fileName: String): Boolean {
+        val bytes = loadImageBytes(urlOrDataUrl) ?: return false
+        val mime = guessImageMime(fileName, urlOrDataUrl)
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                    put(MediaStore.Images.Media.MIME_TYPE, mime)
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/RIM AZUMI")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val resolver = contentResolver
+                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+                resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return false
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                true
+            } else {
+                val picturesDir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                    "RIM AZUMI"
+                ).apply { mkdirs() }
+                val target = File(picturesDir, fileName)
+                FileOutputStream(target).use { it.write(bytes) }
+                MediaScannerConnection.scanFile(this, arrayOf(target.absolutePath), arrayOf(mime), null)
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun maybeRequestCamera() {
+        if (CompatibilityHelper.needsCameraPermission(this)) {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    private fun maybeRequestMediaRead() {
+        if (CompatibilityHelper.needsMediaReadPermission(this)) {
+            mediaPermissionsLauncher.launch(CompatibilityHelper.requiredImageReadPermissions())
+        }
     }
 
     private fun maybeRequestNotifications() {

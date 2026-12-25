@@ -33,7 +33,7 @@ import {
 
 const app = express();
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '14mb' }));
+app.use(express.json({ limit: '30mb' }));
 
 // Initialize DB immediately
 getDb();
@@ -57,7 +57,7 @@ function detectImageTypeFromBuffer(buf: Buffer): string | null {
 
 function isSafeImageUrl(url: string): boolean {
   if (!url) return true;
-  if (url.startsWith('/uploads/') || url.startsWith('/src/assets/images/')) return true;
+  if (url.startsWith('/uploads/') || url.startsWith('/src/assets/game-icons/')) return true;
   try {
     const parsed = new URL(url);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:';
@@ -189,8 +189,8 @@ app.post('/api/uploads', requireAuth, (req: AuthedRequest, res: Response) => {
   const declaredMime = match[1];
   const base64Body = match[2];
   const buf = Buffer.from(base64Body, 'base64');
-  if (buf.length === 0 || buf.length > 8 * 1024 * 1024) {
-    res.status(400).json({ error: 'Image size must be between 1 byte and 8 MB.' });
+  if (buf.length === 0 || buf.length > 20 * 1024 * 1024) {
+    res.status(400).json({ error: 'Image size must be between 1 byte and 20 MB.' });
     return;
   }
   const detectedMime = detectImageTypeFromBuffer(buf);
@@ -369,7 +369,10 @@ app.patch('/api/users/me', requireAuth, (req: AuthedRequest, res: Response) => {
 
   if (req.body?.settings && typeof req.body.settings === 'object') {
     const s = req.body.settings;
-    if (s.language === 'ar' || s.language === 'en') user.settings.language = s.language;
+    const allowedLanguages = new Set(['ar', 'en', 'ja', 'fr', 'es', 'de', 'pt', 'ko', 'zh', 'tr', 'ru', 'hi']);
+    if (typeof s.language === 'string' && allowedLanguages.has(s.language)) {
+      user.settings.language = s.language as StoredUser['settings']['language'];
+    }
     if (s.theme === 'light' || s.theme === 'dark') user.settings.theme = s.theme;
     if (s.glassIntensity === 'subtle' || s.glassIntensity === 'standard' || s.glassIntensity === 'rich') {
       user.settings.glassIntensity = s.glassIntensity;
@@ -433,6 +436,17 @@ app.delete('/api/users/me', requireAuth, (req: AuthedRequest, res: Response) => 
 
   clearSessionCookie(res);
   res.json({ ok: true });
+});
+
+app.get('/api/users/suggested', optionalAuth, (req: AuthedRequest, res: Response) => {
+  const db = getDb();
+  const viewerId = req.user?.id;
+  const users = db.users
+    .filter((u) => u.id !== viewerId)
+    .map((u) => buildPublicUser(u, viewerId))
+    .sort((a, b) => b.followersCount * 2 + b.postsCount - (a.followersCount * 2 + a.postsCount))
+    .slice(0, 20);
+  res.json({ users });
 });
 
 app.get('/api/users/:id', optionalAuth, (req: AuthedRequest, res: Response) => {
@@ -592,8 +606,17 @@ app.get('/api/posts', optionalAuth, (req: AuthedRequest, res: Response) => {
   const search = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
   const sort = req.query.sort === 'trending' ? 'trending' : 'latest';
   const authorId = typeof req.query.authorId === 'string' ? req.query.authorId.trim() : '';
+  const feed = typeof req.query.feed === 'string' ? req.query.feed.trim() : 'forYou';
 
   let list = [...db.posts];
+  if (feed === 'following') {
+    if (!viewerId) {
+      res.json({ posts: [] });
+      return;
+    }
+    const followingIds = new Set(db.follows.filter((f) => f.followerId === viewerId).map((f) => f.followingId));
+    list = list.filter((p) => followingIds.has(p.authorId));
+  }
   if (gameId && gameId !== 'all') {
     list = list.filter((p) => p.gameId === gameId);
   }

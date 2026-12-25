@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  X,
   Camera,
   Sun,
   Moon,
@@ -11,14 +10,23 @@ import {
   KeyRound,
   ChevronLeft,
   ChevronRight,
+  ArrowLeft,
+  ArrowRight,
   User as UserIcon,
   Info,
   HelpCircle,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { api } from '../api';
 import { getTranslations } from '../i18n';
-import { compressImageForUpload } from '../utils/platform';
-import type { CurrentUser, GlassIntensity, Language, ThemeMode } from '../types';
+import {
+  compressImageForUpload,
+  MAX_IMAGE_UPLOAD_BYTES,
+  requestCameraPermissionNatively,
+  requestMediaPermissionsNatively,
+  requestNotificationPermissionNatively,
+} from '../utils/platform';
+import { SUPPORTED_LANGUAGES, type CurrentUser, type GlassIntensity, type Language, type ThemeMode } from '../types';
 import { Avatar } from './Avatar';
 
 interface SettingsModalProps {
@@ -118,14 +126,14 @@ export function SettingsModal({
 
   const handleAvatarUpload = async (file: File | undefined) => {
     if (!file || !currentUser) return;
-    if (file.size > 15 * 1024 * 1024) {
+    if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
       setError(t.imageHint);
       return;
     }
     setUploadingAvatar(true);
     setError('');
     try {
-      const { dataUrl } = await compressImageForUpload(file, 512, 0.85);
+      const { dataUrl } = await compressImageForUpload(file, 1024, 0.94);
       const res = await api.uploadImage(dataUrl);
       setAvatarUrl(res.url);
       const { user } = await api.updateMe({ avatarUrl: res.url });
@@ -197,25 +205,25 @@ export function SettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-[#23183c]/45 p-0 backdrop-blur-md sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-stretch justify-center bg-[#23183c]/45 p-0 backdrop-blur-md sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
-        className="animate-fade-up liquid-glass-strong relative w-full max-w-lg max-h-[93vh] overflow-y-auto rounded-t-[32px] sm:rounded-[32px] bg-gradient-to-b from-[#f3edff]/92 via-[#f8eefc]/92 to-[#edf3ff]/92 dark:from-[#1f1734]/92 dark:to-[#171128]/95 pb-safe"
+        className="animate-fade-up liquid-glass-strong relative flex h-[100dvh] w-full max-w-lg flex-col overflow-y-auto rounded-none border-0 bg-gradient-to-b from-[#f3edff]/96 via-[#f8eefc]/96 to-[#edf3ff]/96 dark:from-[#1f1734]/95 dark:to-[#171128]/98 sm:h-auto sm:max-h-[93vh] sm:rounded-[32px] sm:border pb-safe"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Top Bar matching reference */}
-        <div className="sticky top-0 z-10 flex items-center justify-between px-5 py-4 backdrop-blur-xl bg-white/40 dark:bg-[#1f1734]/55 border-b border-white/65 dark:border-white/10">
+        {/* Top Bar matching reference screen 9: <  Settings */}
+        <div className="sticky top-0 z-10 flex items-center justify-between px-5 py-3.5 pt-safe backdrop-blur-xl bg-white/50 dark:bg-[#1f1734]/65 border-b border-white/65 dark:border-white/10">
           <button
             type="button"
             onClick={onClose}
-            aria-label={t.close}
-            className="flex h-9 w-9 items-center justify-center rounded-full text-[#2b2042] dark:text-white hover:bg-white/60 dark:hover:bg-white/10"
+            aria-label={t.back}
+            className="liquid-glass-subtle flex h-10 w-10 items-center justify-center rounded-full text-[#2b2042] dark:text-white transition-transform active:scale-95"
           >
-            <X className="h-5 w-5" />
+            {lang === 'ar' ? <ArrowRight className="h-5 w-5" /> : <ArrowLeft className="h-5 w-5" />}
           </button>
-          <h2 className="text-base font-extrabold text-[#1e1633] dark:text-white">{t.settingsTitle}</h2>
-          <div className="w-9" />
+          <h2 className="text-[18px] font-extrabold text-[#1e1633] dark:text-white">{t.settingsTitle}</h2>
+          <div className="w-10" />
         </div>
 
         <div className="space-y-4 p-5">
@@ -482,30 +490,83 @@ export function SettingsModal({
               </div>
             </div>
 
-            {/* Language Row */}
-            <div className="flex items-center justify-between gap-3 px-4 py-3">
-              <span className="inline-flex items-center gap-3 text-sm font-semibold text-[#2b2042] dark:text-white">
-                <Globe className="h-4.5 w-4.5 text-[#6c618a] dark:text-violet-300" />
-                {t.languageLabel}
-              </span>
-              <div className="inline-flex rounded-full bg-white/65 dark:bg-white/10 p-0.5 border border-white/75 dark:border-white/10">
+            {/* Language Row — 12 Global Languages */}
+            <div className="px-4 py-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-3 text-sm font-semibold text-[#2b2042] dark:text-white">
+                  <Globe className="h-4.5 w-4.5 text-[#6c618a] dark:text-violet-300" />
+                  {t.languageLabel}
+                </span>
+                <span className="text-xs font-bold text-[#7c3aed] dark:text-violet-200">
+                  {SUPPORTED_LANGUAGES.find((l) => l.code === lang)?.nativeName}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {SUPPORTED_LANGUAGES.map((opt) => (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    onClick={() => onLanguageChange(opt.code)}
+                    dir={opt.dir}
+                    className={`min-h-[34px] rounded-full px-2 text-xs font-bold transition-all active:scale-95 ${
+                      lang === opt.code
+                        ? 'liquid-pill-active shadow-sm'
+                        : 'border border-white/75 bg-white/55 text-[#4c3f6b] hover:bg-white/85 dark:border-white/10 dark:bg-white/8 dark:text-violet-100'
+                    }`}
+                  >
+                    {opt.nativeName}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Minimal Android Permissions Card (No Location) */}
+          <div className="liquid-glass rounded-[26px] p-4 space-y-3">
+            <div>
+              <h3 className="text-sm font-bold text-[#1e1633] dark:text-white">{t.permissionsTitle}</h3>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-[#7a6f99] dark:text-violet-200/75">
+                {t.permissionsHint}
+              </p>
+            </div>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between rounded-2xl bg-white/50 dark:bg-white/6 px-3 py-2">
+                <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#2b2042] dark:text-white">
+                  <ImageIcon className="h-4 w-4 text-[#7c3aed]" />
+                  {t.permPhotos}
+                </span>
                 <button
                   type="button"
-                  onClick={() => onLanguageChange('ar')}
-                  className={`rounded-full px-3 py-1 text-xs font-bold transition-all ${
-                    lang === 'ar' ? 'liquid-pill-active' : 'text-[#6c618a] dark:text-violet-200'
-                  }`}
+                  onClick={() => requestMediaPermissionsNatively()}
+                  className="rounded-full bg-violet-100 px-3 py-1 text-[11px] font-bold text-[#6d28d9] dark:bg-violet-500/25 dark:text-violet-100"
                 >
-                  العربية
+                  {t.permGrant}
                 </button>
+              </div>
+              <div className="flex items-center justify-between rounded-2xl bg-white/50 dark:bg-white/6 px-3 py-2">
+                <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#2b2042] dark:text-white">
+                  <Camera className="h-4 w-4 text-[#f04fa6]" />
+                  {t.permCamera}
+                </span>
                 <button
                   type="button"
-                  onClick={() => onLanguageChange('en')}
-                  className={`rounded-full px-3 py-1 text-xs font-bold transition-all ${
-                    lang === 'en' ? 'liquid-pill-active' : 'text-[#6c618a] dark:text-violet-200'
-                  }`}
+                  onClick={() => requestCameraPermissionNatively()}
+                  className="rounded-full bg-pink-100 px-3 py-1 text-[11px] font-bold text-[#be185d] dark:bg-pink-500/25 dark:text-pink-100"
                 >
-                  English
+                  {t.permGrant}
+                </button>
+              </div>
+              <div className="flex items-center justify-between rounded-2xl bg-white/50 dark:bg-white/6 px-3 py-2">
+                <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#2b2042] dark:text-white">
+                  <Bell className="h-4 w-4 text-sky-500" />
+                  {t.permNotifications}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => requestNotificationPermissionNatively()}
+                  className="rounded-full bg-sky-100 px-3 py-1 text-[11px] font-bold text-sky-700 dark:bg-sky-500/25 dark:text-sky-100"
+                >
+                  {t.permGrant}
                 </button>
               </div>
             </div>

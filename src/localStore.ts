@@ -1,6 +1,7 @@
 import type {
   CommentItem,
   CurrentUser,
+  FeedMode,
   GameCategory,
   NotificationItem,
   OAuthProviderStatus,
@@ -83,16 +84,30 @@ interface LocalDatabase {
   }[];
 }
 
-const STORAGE_KEY = 'rim_azumi_standalone_db_v1';
+const STORAGE_KEY = 'rim_azumi_standalone_db_v2';
+const LEGACY_STORAGE_KEY = 'rim_azumi_standalone_db_v1';
 
-const SEED_IMAGES = {
-  minecraft: '/src/assets/images/game_minecraft_castle_1798194856595.webp',
-  genshin: '/src/assets/images/game_genshin_horizon_1798194856404.webp',
-  pubg: '/src/assets/images/game_pubg_squad_1798194859270.webp',
-  fortnite: '/src/assets/images/game_fortnite_island_1798194860160.webp',
-  roblox: '/src/assets/images/game_roblox_city_1798194858873.webp',
-  freefire: '/src/assets/images/game_freefire_rooftop_1798194859220.webp',
+const OFFICIAL_GAME_ICONS: Record<string, string> = {
+  minecraft: '/src/assets/game-icons/minecraft.png',
+  'free-fire': '/src/assets/game-icons/free-fire.png',
+  'pubg-mobile': '/src/assets/game-icons/pubg-mobile.png',
+  'genshin-impact': '/src/assets/game-icons/genshin-impact.png',
+  roblox: '/src/assets/game-icons/roblox.png',
+  fortnite: '/src/assets/game-icons/fortnite.png',
+  'call-of-duty': '/src/assets/game-icons/call-of-duty.jpg',
 };
+
+const DEMO_EMAIL_SUFFIX = '@creators.rimazumi.local';
+
+function isDemoUser(user: LocalUser): boolean {
+  return (
+    user.email.toLowerCase().endsWith(DEMO_EMAIL_SUFFIX) ||
+    user.id === 'creator_luna' ||
+    user.id === 'creator_reem' ||
+    user.id === 'creator_omar' ||
+    user.id === 'creator_sara'
+  );
+}
 
 const DEFAULT_SETTINGS: UserSettings = {
   language: 'ar',
@@ -150,63 +165,7 @@ async function digestPassword(password: string, salt: string): Promise<string> {
 }
 
 function createSeedDatabase(): LocalDatabase {
-  const now = Date.now();
-  const isoAgo = (hours: number) => new Date(now - hours * 3600_000).toISOString();
-
-  const users: LocalUser[] = [
-    {
-      id: 'creator_luna',
-      email: 'luna@creators.rimazumi.local',
-      passwordSalt: null,
-      passwordDigest: null,
-      provider: 'email',
-      displayName: 'لونا الكعبي',
-      username: 'luna_builds',
-      bio: 'معمارية عوالم Minecraft ومصوّرة لقطات الألعاب الهادئة.',
-      avatarUrl: '',
-      createdAt: isoAgo(720),
-      settings: structuredCloneSafe(DEFAULT_SETTINGS),
-    },
-    {
-      id: 'creator_reem',
-      email: 'reem@creators.rimazumi.local',
-      passwordSalt: null,
-      passwordDigest: null,
-      provider: 'email',
-      displayName: 'ريم الزهراني',
-      username: 'azumi_shots',
-      bio: 'ألتقط أجمل اللحظات والمناظر السينمائية في Genshin Impact وFortnite.',
-      avatarUrl: '',
-      createdAt: isoAgo(680),
-      settings: structuredCloneSafe(DEFAULT_SETTINGS),
-    },
-    {
-      id: 'creator_omar',
-      email: 'omar@creators.rimazumi.local',
-      passwordSalt: null,
-      passwordDigest: null,
-      provider: 'email',
-      displayName: 'عمر المنصور',
-      username: 'omar_tactical',
-      bio: 'محترف PUBG Mobile وFree Fire — لقطات خرائط وأجواء قتالية مميزة.',
-      avatarUrl: '',
-      createdAt: isoAgo(620),
-      settings: structuredCloneSafe(DEFAULT_SETTINGS),
-    },
-    {
-      id: 'creator_sara',
-      email: 'sara@creators.rimazumi.local',
-      passwordSalt: null,
-      passwordDigest: null,
-      provider: 'email',
-      displayName: 'سارة العتيبي',
-      username: 'sara_worlds',
-      bio: 'مصممة مدن ومجسمات عصرية داخل Roblox بألوان الباستيل.',
-      avatarUrl: '',
-      createdAt: isoAgo(590),
-      settings: structuredCloneSafe(DEFAULT_SETTINGS),
-    },
-  ];
+  const baseDate = '2026-01-01T00:00:00.000Z';
 
   const games: LocalGame[] = [
     {
@@ -218,41 +177,11 @@ function createSeedDatabase(): LocalDatabase {
       genreAr: 'بناء وإبداع',
       description: 'Floating castles, cherry blossom sanctuaries, shaders, and survival masterpieces.',
       descriptionAr: 'قلاع عائمة، غابات أزهار الكرز، لقطات شيدر وإبداعات البناء الحر.',
-      coverUrl: SEED_IMAGES.minecraft,
+      coverUrl: OFFICIAL_GAME_ICONS.minecraft,
       accentFrom: '#7CC6FE',
       accentTo: '#F6B8CC',
-      createdBy: 'creator_luna',
-      createdAt: isoAgo(720),
-    },
-    {
-      id: 'genshin-impact',
-      slug: 'genshin-impact',
-      name: 'Genshin Impact',
-      nameAr: 'جينشن إمباكت',
-      genre: 'Open-World RPG',
-      genreAr: 'عالم مفتوح',
-      description: 'Dreamy landscapes, floating ruins, golden sunsets, and fantasy vistas.',
-      descriptionAr: 'مناظر خيالية، أطلال طائرة، غروب ذهبي ولقطات استكشاف ساحرة.',
-      coverUrl: SEED_IMAGES.genshin,
-      accentFrom: '#6EB5FF',
-      accentTo: '#FFD1E1',
-      createdBy: 'creator_reem',
-      createdAt: isoAgo(700),
-    },
-    {
-      id: 'pubg-mobile',
-      slug: 'pubg-mobile',
-      name: 'PUBG Mobile',
-      nameAr: 'ببجي موبايل',
-      genre: 'Battle Royale',
-      genreAr: 'باتل رويال',
-      description: 'Coastal overlooks, tactical angles, golden-hour drops, and clutch moments.',
-      descriptionAr: 'إطلالات ساحلية، زوايا تكتيكية، لقطات الهبوط والانتصارات الحاسمة.',
-      coverUrl: SEED_IMAGES.pubg,
-      accentFrom: '#94B8E8',
-      accentTo: '#E8C5B0',
-      createdBy: 'creator_omar',
-      createdAt: isoAgo(690),
+      createdBy: 'system',
+      createdAt: baseDate,
     },
     {
       id: 'free-fire',
@@ -263,26 +192,41 @@ function createSeedDatabase(): LocalDatabase {
       genreAr: 'أكشن وقتال',
       description: 'Rooftop arenas, twilight reflections, character aesthetics, and highlights.',
       descriptionAr: 'ساحات قتال عالية، انعكاسات الغروب وأجمل لقطات السكواد.',
-      coverUrl: SEED_IMAGES.freefire,
+      coverUrl: OFFICIAL_GAME_ICONS['free-fire'],
       accentFrom: '#F59BB8',
       accentTo: '#79B8F3',
-      createdBy: 'creator_omar',
-      createdAt: isoAgo(670),
+      createdBy: 'system',
+      createdAt: baseDate,
     },
     {
-      id: 'fortnite',
-      slug: 'fortnite',
-      name: 'Fortnite',
-      nameAr: 'فورت نايت',
+      id: 'pubg-mobile',
+      slug: 'pubg-mobile',
+      name: 'PUBG Mobile',
+      nameAr: 'ببجي موبايل',
       genre: 'Battle Royale',
       genreAr: 'باتل رويال',
-      description: 'Sky islands, creative builds, turquoise lagoons, and vibrant scenes.',
-      descriptionAr: 'جزر معلقة، خرائط إبداعية، بحيرات فيروزية ولقطات ملونة.',
-      coverUrl: SEED_IMAGES.fortnite,
-      accentFrom: '#49B8F6',
-      accentTo: '#F9A9BA',
-      createdBy: 'creator_reem',
-      createdAt: isoAgo(650),
+      description: 'Coastal overlooks, tactical angles, golden-hour drops, and clutch moments.',
+      descriptionAr: 'إطلالات ساحلية، زوايا تكتيكية، لقطات الهبوط والانتصارات الحاسمة.',
+      coverUrl: OFFICIAL_GAME_ICONS['pubg-mobile'],
+      accentFrom: '#94B8E8',
+      accentTo: '#E8C5B0',
+      createdBy: 'system',
+      createdAt: baseDate,
+    },
+    {
+      id: 'genshin-impact',
+      slug: 'genshin-impact',
+      name: 'Genshin Impact',
+      nameAr: 'جينشن إمباكت',
+      genre: 'Open-World RPG',
+      genreAr: 'عالم مفتوح',
+      description: 'Dreamy landscapes, floating ruins, golden sunsets, and fantasy vistas.',
+      descriptionAr: 'مناظر خيالية، أطلال طائرة، غروب ذهبي ولقطات استكشاف ساحرة.',
+      coverUrl: OFFICIAL_GAME_ICONS['genshin-impact'],
+      accentFrom: '#6EB5FF',
+      accentTo: '#FFD1E1',
+      createdBy: 'system',
+      createdAt: baseDate,
     },
     {
       id: 'roblox',
@@ -293,11 +237,26 @@ function createSeedDatabase(): LocalDatabase {
       genreAr: 'عوالم وتصميم',
       description: 'Pastel skybridges, modern city showcases, and cozy roleplay spaces.',
       descriptionAr: 'جسور زجاجية، مدن باستيل حديثة وعوالم مصممة بذوق راقٍ.',
-      coverUrl: SEED_IMAGES.roblox,
+      coverUrl: OFFICIAL_GAME_ICONS.roblox,
       accentFrom: '#89CFF0',
       accentTo: '#F7C6D9',
-      createdBy: 'creator_sara',
-      createdAt: isoAgo(640),
+      createdBy: 'system',
+      createdAt: baseDate,
+    },
+    {
+      id: 'fortnite',
+      slug: 'fortnite',
+      name: 'Fortnite',
+      nameAr: 'فورت نايت',
+      genre: 'Battle Royale',
+      genreAr: 'باتل رويال',
+      description: 'Sky islands, creative builds, turquoise lagoons, and vibrant scenes.',
+      descriptionAr: 'جزر معلقة، خرائط إبداعية، بحيرات فيروزية ولقطات ملونة.',
+      coverUrl: OFFICIAL_GAME_ICONS.fortnite,
+      accentFrom: '#49B8F6',
+      accentTo: '#F9A9BA',
+      createdBy: 'system',
+      createdAt: baseDate,
     },
     {
       id: 'call-of-duty',
@@ -308,156 +267,24 @@ function createSeedDatabase(): LocalDatabase {
       genreAr: 'تصويب تكتيكي',
       description: 'Sleek tactical maps, crisp weapon showcases, and ranked highlights.',
       descriptionAr: 'خرائط تكتيكية احترافية، استعراض أسلحة ولقطات الرانك.',
-      coverUrl: '',
+      coverUrl: OFFICIAL_GAME_ICONS['call-of-duty'],
       accentFrom: '#8FA3C8',
       accentTo: '#C7D3E8',
-      createdBy: 'creator_omar',
-      createdAt: isoAgo(600),
-    },
-  ];
-
-  const posts: LocalPost[] = [
-    {
-      id: 'post_mc_citadel',
-      authorId: 'creator_luna',
-      gameId: 'minecraft',
-      title: 'قلعة الكوارتز وأزهار الكرز العائمة',
-      description: 'بنيتها خلال 3 أسابيع على ارتفاع 180 بلوك مع شيدر ناعم يعكس السماء والماء مثل الزجاج.',
-      imageUrl: SEED_IMAGES.minecraft,
-      aspectRatio: 1.33,
-      hashtags: ['Minecraft', 'CherryBlossom', 'Shaders', 'Build'],
-      viewsCount: 1420,
-      createdAt: isoAgo(6),
-      updatedAt: isoAgo(6),
-    },
-    {
-      id: 'post_gi_vista',
-      authorId: 'creator_reem',
-      gameId: 'genshin-impact',
-      title: 'فجر الأطلال البيضاء فوق الوادي الأخضر',
-      description: 'أهدأ لحظة استكشاف قبل بداية المهمة — تدرّج الأزرق السماوي مع الوردي الفاتح خيالي.',
-      imageUrl: SEED_IMAGES.genshin,
-      aspectRatio: 1.65,
-      hashtags: ['GenshinImpact', 'Landscape', 'Photography', 'Pastel'],
-      viewsCount: 2380,
-      createdAt: isoAgo(11),
-      updatedAt: isoAgo(11),
-    },
-    {
-      id: 'post_fn_lagoon',
-      authorId: 'creator_reem',
-      gameId: 'fortnite',
-      title: 'جزيرة اللاجون الزجاجية في الصباح',
-      description: 'تصميم خريطة Creative مستوحاة من المنتجعات الساحلية بإضاءة طبيعية صافية.',
-      imageUrl: SEED_IMAGES.fortnite,
-      aspectRatio: 1.32,
-      hashtags: ['Fortnite', 'Creative', 'SkyIsland', 'Aesthetic'],
-      viewsCount: 980,
-      createdAt: isoAgo(19),
-      updatedAt: isoAgo(19),
-    },
-    {
-      id: 'post_pubg_coast',
-      authorId: 'creator_omar',
-      gameId: 'pubg-mobile',
-      title: 'إطلالة الساحل الذهبية قبل المواجهة',
-      description: 'لقطة من أعلى الشرفة الحجرية مع ضباب البحر الصباحي — من أجمل زوايا الخريطة.',
-      imageUrl: SEED_IMAGES.pubg,
-      aspectRatio: 0.78,
-      hashtags: ['PUBGMobile', 'SniperSpot', 'GoldenHour', 'Coastal'],
-      viewsCount: 1765,
-      createdAt: isoAgo(27),
-      updatedAt: isoAgo(27),
-    },
-    {
-      id: 'post_rb_skybridge',
-      authorId: 'creator_sara',
-      gameId: 'roblox',
-      title: 'جسر الساكورا الزجاجي في قلب المدينة',
-      description: 'مزيج الفضي والأبيض اللؤلؤي مع أشجار الكرز والمسبح العاكس في مشروع المدينة الجديدة.',
-      imageUrl: SEED_IMAGES.roblox,
-      aspectRatio: 1.0,
-      hashtags: ['Roblox', 'Showcase', 'Sakura', 'ModernCity'],
-      viewsCount: 1120,
-      createdAt: isoAgo(36),
-      updatedAt: isoAgo(36),
-    },
-    {
-      id: 'post_ff_rooftop',
-      authorId: 'creator_omar',
-      gameId: 'free-fire',
-      title: 'ساحة الأفق الزجاجية وقت الغروب',
-      description: 'انعكاس السماء الوردية على الأرضية الزجاجية خلال آخر جولة في السكواد.',
-      imageUrl: SEED_IMAGES.freefire,
-      aspectRatio: 0.78,
-      hashtags: ['FreeFire', 'Squad', 'Twilight', 'Clutch'],
-      viewsCount: 1590,
-      createdAt: isoAgo(44),
-      updatedAt: isoAgo(44),
+      createdBy: 'system',
+      createdAt: baseDate,
     },
   ];
 
   return {
-    version: 1,
+    version: 2,
     activeUserId: null,
-    users,
+    users: [],
     games,
-    posts,
-    comments: [
-      {
-        id: 'c_1',
-        postId: 'post_mc_citadel',
-        authorId: 'creator_reem',
-        content: 'الإضاءة وانعكاس الأشجار على الماء مذهلة جداً! ما اسم الشيدر؟',
-        createdAt: isoAgo(4),
-      },
-      {
-        id: 'c_2',
-        postId: 'post_mc_citadel',
-        authorId: 'creator_sara',
-        content: 'تفاصيل الجسر الأبيض والأبراج الذهبية فخمة بكل معنى الكلمة.',
-        createdAt: isoAgo(2),
-      },
-      {
-        id: 'c_3',
-        postId: 'post_gi_vista',
-        authorId: 'creator_luna',
-        content: 'حفظتها فوراً لتكون خلفية هاتفي الجديدة!',
-        createdAt: isoAgo(7),
-      },
-      {
-        id: 'c_4',
-        postId: 'post_ff_rooftop',
-        authorId: 'creator_reem',
-        content: 'ألوان الغروب هنا رائعة للغاية، لقطة احترافية.',
-        createdAt: isoAgo(18),
-      },
-    ],
-    likes: [
-      { userId: 'creator_reem', postId: 'post_mc_citadel', createdAt: isoAgo(5) },
-      { userId: 'creator_sara', postId: 'post_mc_citadel', createdAt: isoAgo(4) },
-      { userId: 'creator_omar', postId: 'post_mc_citadel', createdAt: isoAgo(3) },
-      { userId: 'creator_luna', postId: 'post_gi_vista', createdAt: isoAgo(8) },
-      { userId: 'creator_omar', postId: 'post_gi_vista', createdAt: isoAgo(7) },
-      { userId: 'creator_sara', postId: 'post_gi_vista', createdAt: isoAgo(6) },
-      { userId: 'creator_luna', postId: 'post_rb_skybridge', createdAt: isoAgo(22) },
-      { userId: 'creator_reem', postId: 'post_rb_skybridge', createdAt: isoAgo(20) },
-      { userId: 'creator_luna', postId: 'post_pubg_coast', createdAt: isoAgo(15) },
-      { userId: 'creator_sara', postId: 'post_ff_rooftop', createdAt: isoAgo(14) },
-      { userId: 'creator_reem', postId: 'post_fn_lagoon', createdAt: isoAgo(10) },
-    ],
-    saves: [
-      { userId: 'creator_luna', postId: 'post_gi_vista', createdAt: isoAgo(7) },
-      { userId: 'creator_reem', postId: 'post_mc_citadel', createdAt: isoAgo(4) },
-      { userId: 'creator_sara', postId: 'post_fn_lagoon', createdAt: isoAgo(12) },
-    ],
-    follows: [
-      { followerId: 'creator_reem', followingId: 'creator_luna', createdAt: isoAgo(300) },
-      { followerId: 'creator_sara', followingId: 'creator_luna', createdAt: isoAgo(280) },
-      { followerId: 'creator_luna', followingId: 'creator_reem', createdAt: isoAgo(260) },
-      { followerId: 'creator_omar', followingId: 'creator_reem', createdAt: isoAgo(220) },
-      { followerId: 'creator_reem', followingId: 'creator_sara', createdAt: isoAgo(190) },
-    ],
+    posts: [],
+    comments: [],
+    likes: [],
+    saves: [],
+    follows: [],
     notifications: [],
   };
 }
@@ -468,12 +295,80 @@ function structuredCloneSafe<T>(value: T): T {
 
 let cachedDb: LocalDatabase | null = null;
 
+function migrateLegacyDb(db: LocalDatabase): boolean {
+  let migrated = false;
+  const demoUserIds = new Set((db.users || []).filter(isDemoUser).map((u) => u.id));
+  if (demoUserIds.size > 0) {
+    db.users = (db.users || []).filter((u) => !demoUserIds.has(u.id));
+    if (db.activeUserId && demoUserIds.has(db.activeUserId)) {
+      db.activeUserId = null;
+    }
+    const removedPostIds = new Set((db.posts || []).filter((p) => demoUserIds.has(p.authorId)).map((p) => p.id));
+    db.posts = (db.posts || []).filter((p) => !demoUserIds.has(p.authorId));
+    db.comments = (db.comments || []).filter(
+      (c) => !demoUserIds.has(c.authorId) && !removedPostIds.has(c.postId)
+    );
+    db.likes = (db.likes || []).filter(
+      (l) => !demoUserIds.has(l.userId) && !removedPostIds.has(l.postId)
+    );
+    db.saves = (db.saves || []).filter(
+      (s) => !demoUserIds.has(s.userId) && !removedPostIds.has(s.postId)
+    );
+    db.follows = (db.follows || []).filter(
+      (f) => !demoUserIds.has(f.followerId) && !demoUserIds.has(f.followingId)
+    );
+    db.notifications = (db.notifications || []).filter(
+      (n) =>
+        !demoUserIds.has(n.recipientId) &&
+        !demoUserIds.has(n.actorId) &&
+        (!n.postId || !removedPostIds.has(n.postId))
+    );
+    migrated = true;
+  }
+
+  const beforePosts = (db.posts || []).length;
+  db.posts = (db.posts || []).filter((p) => !p.imageUrl?.startsWith('/src/assets/images/'));
+  if (db.posts.length !== beforePosts) migrated = true;
+
+  for (const g of db.games || []) {
+    const officialIcon = OFFICIAL_GAME_ICONS[g.id] || OFFICIAL_GAME_ICONS[g.slug];
+    if (officialIcon && g.coverUrl !== officialIcon) {
+      g.coverUrl = officialIcon;
+      migrated = true;
+    }
+    if (demoUserIds.has(g.createdBy)) {
+      g.createdBy = 'system';
+      migrated = true;
+    }
+  }
+
+  const seedGames = createSeedDatabase().games;
+  if (!Array.isArray(db.games)) db.games = [];
+  for (const sg of seedGames) {
+    if (!db.games.some((g) => g.id === sg.id)) {
+      db.games.push(sg);
+      migrated = true;
+    }
+  }
+
+  if ((db.version || 1) < 2) {
+    db.version = 2;
+    migrated = true;
+  }
+  return migrated;
+}
+
 function getDb(): LocalDatabase {
   if (cachedDb) return cachedDb;
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(STORAGE_KEY) || window.localStorage.getItem(LEGACY_STORAGE_KEY);
     if (raw) {
-      cachedDb = JSON.parse(raw) as LocalDatabase;
+      const parsed = JSON.parse(raw) as LocalDatabase;
+      const migrated = migrateLegacyDb(parsed);
+      cachedDb = parsed;
+      if (migrated || !window.localStorage.getItem(STORAGE_KEY)) {
+        saveDb(cachedDb);
+      }
       return cachedDb;
     }
   } catch {
@@ -718,6 +613,17 @@ export const localApi = {
     return { ok: true as const };
   },
 
+  getSuggestedUsers: async (): Promise<{ users: PublicUser[] }> => {
+    const db = getDb();
+    const viewer = getActiveUser(db);
+    const users = db.users
+      .filter((u) => u.id !== viewer?.id)
+      .map((u) => buildPublicUser(db, u, viewer?.id))
+      .sort((a, b) => b.followersCount * 2 + b.postsCount - (a.followersCount * 2 + a.postsCount))
+      .slice(0, 20);
+    return { users };
+  },
+
   getUserProfile: async (id: string) => {
     const db = getDb();
     const viewer = getActiveUser(db);
@@ -810,10 +716,15 @@ export const localApi = {
     return { url: dataUrl };
   },
 
-  getPosts: async (params: { gameId?: string; q?: string; sort?: 'latest' | 'trending'; authorId?: string }) => {
+  getPosts: async (params: { gameId?: string; q?: string; sort?: 'latest' | 'trending'; authorId?: string; feed?: FeedMode }) => {
     const db = getDb();
     const viewer = getActiveUser(db);
     let items = [...db.posts];
+    if (params.feed === 'following') {
+      if (!viewer) return { posts: [] };
+      const followingIds = new Set(db.follows.filter((f) => f.followerId === viewer.id).map((f) => f.followingId));
+      items = items.filter((p) => followingIds.has(p.authorId));
+    }
     if (params.gameId && params.gameId !== 'all') {
       items = items.filter((p) => p.gameId === params.gameId);
     }

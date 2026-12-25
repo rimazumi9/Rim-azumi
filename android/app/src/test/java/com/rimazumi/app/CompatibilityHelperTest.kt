@@ -33,4 +33,10 @@ class CompatibilityHelperTest {
         val perms = CompatibilityHelper.requiredImageReadPermissions()
         assertTrue(perms.isNotEmpty())
     }
+
+    @Test
+    fun requiredImageWritePermissions_isSafeAcrossSdkLevels() {
+        val perms = CompatibilityHelper.requiredImageWritePermissions()
+        assertTrue(perms.size <= 1)
+    }
 }

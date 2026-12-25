@@ -1,8 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { X, ImagePlus, Plus, Gamepad2, ChevronDown } from 'lucide-react';
+import { X, ImagePlus, Camera, Plus, Gamepad2, ChevronDown } from 'lucide-react';
 import { api } from '../api';
 import { getTranslations } from '../i18n';
-import { compressImageForUpload } from '../utils/platform';
+import {
+  compressImageForUpload,
+  MAX_IMAGE_UPLOAD_BYTES,
+  requestCameraPermissionNatively,
+  requestMediaPermissionsNatively,
+} from '../utils/platform';
 import type { GameCategory, Language, PostItem } from '../types';
 
 interface PublishModalProps {
@@ -26,6 +31,7 @@ export function PublishModal({
 }: PublishModalProps) {
   const t = getTranslations(lang);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const cameraRef = useRef<HTMLInputElement | null>(null);
   const [imageUrl, setImageUrl] = useState('');
   const [aspectRatio, setAspectRatio] = useState(1.2);
   const [gameId, setGameId] = useState('');
@@ -64,14 +70,14 @@ export function PublishModal({
 
   const handleFile = async (file: File | undefined) => {
     if (!file) return;
-    if (file.size > 15 * 1024 * 1024) {
+    if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
       setError(t.imageHint);
       return;
     }
     setUploading(true);
     setError('');
     try {
-      const { dataUrl, aspectRatio: measuredRatio } = await compressImageForUpload(file, 1440, 0.82);
+      const { dataUrl, aspectRatio: measuredRatio } = await compressImageForUpload(file, 4096, 0.94);
       setAspectRatio(measuredRatio);
       const res = await api.uploadImage(dataUrl);
       setImageUrl(res.url);
@@ -140,15 +146,15 @@ export function PublishModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-[#23183c]/45 p-0 backdrop-blur-md sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-stretch justify-center bg-[#23183c]/45 p-0 backdrop-blur-md sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
-        className="animate-fade-up liquid-glass-strong relative w-full max-w-lg max-h-[94vh] overflow-y-auto rounded-t-[32px] sm:rounded-[32px] pb-safe"
+        className="animate-fade-up liquid-glass-strong relative flex h-[100dvh] w-full max-w-lg flex-col overflow-y-auto rounded-none border-0 bg-gradient-to-b from-[#f3edff]/96 via-[#f8eefc]/96 to-[#edf3ff]/96 dark:from-[#1f1734]/95 dark:to-[#171128]/98 sm:h-auto sm:max-h-[94vh] sm:rounded-[32px] sm:border pb-safe"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Reference Top Bar: X  ·  Create Post  ·  Pink Publish Pill */}
-        <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-white/70 dark:border-white/10 bg-white/65 dark:bg-[#1f1734]/80 px-5 py-3.5 backdrop-blur-2xl">
+        <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-white/70 dark:border-white/10 bg-white/70 dark:bg-[#1f1734]/80 px-5 py-3.5 pt-safe backdrop-blur-2xl">
           <button
             type="button"
             onClick={onClose}
@@ -179,7 +185,7 @@ export function PublishModal({
           }}
           className="space-y-4 p-5"
         >
-          {/* Image Preview / Dropzone */}
+          {/* Image Preview / Gallery + Camera Pickers */}
           {!isEdit ? (
             <div>
               <input
@@ -187,38 +193,93 @@ export function PublishModal({
                 type="file"
                 accept="image/jpeg,image/png,image/webp,image/gif"
                 className="hidden"
-                onChange={(e) => handleFile(e.target.files?.[0])}
+                onChange={(e) => {
+                  void handleFile(e.target.files?.[0]);
+                  e.target.value = '';
+                }}
+              />
+              <input
+                ref={cameraRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={(e) => {
+                  void handleFile(e.target.files?.[0]);
+                  e.target.value = '';
+                }}
               />
               {imageUrl ? (
                 <div className="relative overflow-hidden rounded-[24px] border border-white/80 bg-white/50 shadow-sm">
-                  <img src={imageUrl} alt="Preview" className="max-h-64 w-full object-cover" />
-                  <button
-                    type="button"
-                    onClick={() => fileRef.current?.click()}
-                    className="liquid-glass-strong absolute bottom-3 end-3 rounded-full px-4 py-1.5 text-xs font-bold text-[#2b2042] dark:text-white"
-                  >
-                    {t.chooseImage}
-                  </button>
+                  <img src={imageUrl} alt="Preview" className="max-h-64 w-full object-contain bg-black/5" />
+                  <div className="absolute bottom-3 end-3 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        requestCameraPermissionNatively();
+                        cameraRef.current?.click();
+                      }}
+                      className="liquid-glass-strong inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold text-[#2b2042] dark:text-white"
+                    >
+                      <Camera className="h-3.5 w-3.5 text-[#f04fa6]" />
+                      {t.takePhoto}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        requestMediaPermissionsNatively();
+                        fileRef.current?.click();
+                      }}
+                      className="liquid-glass-strong inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold text-[#2b2042] dark:text-white"
+                    >
+                      <ImagePlus className="h-3.5 w-3.5 text-[#7c3aed]" />
+                      {t.chooseFromGallery}
+                    </button>
+                  </div>
                 </div>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => fileRef.current?.click()}
+                <div
                   onDragOver={(e) => e.preventDefault()}
                   onDrop={(e) => {
                     e.preventDefault();
-                    handleFile(e.dataTransfer.files?.[0]);
+                    void handleFile(e.dataTransfer.files?.[0]);
                   }}
-                  className="flex h-48 w-full flex-col items-center justify-center rounded-[24px] border-2 border-dashed border-[#c084fc]/60 bg-white/50 dark:bg-violet-950/30 p-6 text-center transition-colors hover:bg-white/75"
+                  className="flex flex-col items-center justify-center rounded-[24px] border-2 border-dashed border-[#c084fc]/60 bg-white/50 dark:bg-violet-950/30 p-5 text-center"
                 >
                   <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#f472b6]/25 to-[#818cf8]/25 text-[#c026d3] dark:text-pink-300">
                     <ImagePlus className="h-6 w-6" />
                   </div>
-                  <span className="mt-3 text-sm font-bold text-[#2b2042] dark:text-white">
+                  <span className="mt-2.5 text-sm font-bold text-[#2b2042] dark:text-white">
                     {uploading ? t.uploading : t.chooseImage}
                   </span>
-                  <span className="mt-1 text-xs text-[#7a6f99] dark:text-violet-200/75">{t.imageHint}</span>
-                </button>
+                  <span className="mt-1 text-xs text-[#7a6f99] dark:text-violet-200/75">{t.imageHint20mb}</span>
+                  <div className="mt-4 grid w-full max-w-xs grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      disabled={uploading}
+                      onClick={() => {
+                        requestMediaPermissionsNatively();
+                        fileRef.current?.click();
+                      }}
+                      className="liquid-pill-active flex min-h-[44px] items-center justify-center gap-1.5 rounded-full px-4 text-xs font-bold transition-transform active:scale-95 disabled:opacity-60"
+                    >
+                      <ImagePlus className="h-4 w-4" />
+                      {t.chooseFromGallery}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={uploading}
+                      onClick={() => {
+                        requestCameraPermissionNatively();
+                        cameraRef.current?.click();
+                      }}
+                      className="liquid-glass-strong flex min-h-[44px] items-center justify-center gap-1.5 rounded-full px-4 text-xs font-bold text-[#2b2042] dark:text-white transition-transform active:scale-95 disabled:opacity-60"
+                    >
+                      <Camera className="h-4 w-4 text-[#f04fa6]" />
+                      {t.takePhoto}
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
           ) : (
