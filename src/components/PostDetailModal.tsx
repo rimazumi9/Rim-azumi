@@ -15,6 +15,11 @@ import {
   ArrowLeft,
   ArrowRight,
   Download,
+  Flag,
+  FolderPlus,
+  EyeOff,
+  Ban,
+  Reply,
 } from 'lucide-react';
 import { api } from '../api';
 import { formatRelativeTime, getTranslations } from '../i18n';
@@ -34,6 +39,10 @@ interface PostDetailModalProps {
   onSelectGame: (gameId: string) => void;
   onSelectAuthor: (userId: string) => void;
   onSearchTag: (tag: string) => void;
+  onOpenCollections?: (postId: string) => void;
+  onReportPost?: (post: PostItem) => void;
+  onHidePost?: (postId: string) => void;
+  onBlockUser?: (userId: string) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -49,13 +58,19 @@ export function PostDetailModal({
   onSelectGame,
   onSelectAuthor,
   onSearchTag,
+  onOpenCollections,
+  onReportPost,
+  onHidePost,
+  onBlockUser,
   onNotify,
 }: PostDetailModalProps) {
+  const isAr = lang === 'ar';
   const t = getTranslations(lang);
   const [post, setPost] = useState<PostItem | null>(null);
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [commentText, setCommentText] = useState('');
+  const [replyTo, setReplyTo] = useState<CommentItem | null>(null);
   const [sendingComment, setSendingComment] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -66,11 +81,13 @@ export function PostDetailModal({
     if (!postId) {
       setPost(null);
       setComments([]);
+      setReplyTo(null);
       return;
     }
     setLoading(true);
     setConfirmingDelete(false);
     setImgFailed(false);
+    setReplyTo(null);
     api
       .getPostDetail(postId)
       .then((res) => {
@@ -166,12 +183,13 @@ export function PostDetailModal({
     }
     setSendingComment(true);
     try {
-      const res = await api.addComment(post.id, commentText.trim());
+      const res = await api.addComment(post.id, commentText.trim(), replyTo?.id);
       setComments((prev) => [...prev, res.comment]);
       const updated = { ...post, commentsCount: res.commentsCount };
       setPost(updated);
       onPostMutated(updated);
       setCommentText('');
+      setReplyTo(null);
     } catch (err) {
       onNotify((err as Error).message);
     } finally {
@@ -302,7 +320,9 @@ export function PostDetailModal({
                         <span className="truncate text-sm font-bold text-[#1e1633] dark:text-white">
                           {post.author.displayName}
                         </span>
-                        <BadgeCheck className="h-4 w-4 shrink-0 fill-[#f04fa6] text-white dark:text-[#1f1734]" />
+                        {post.author.verified && (
+                          <BadgeCheck className="h-4 w-4 shrink-0 fill-[#f04fa6] text-white dark:text-[#1f1734]" />
+                        )}
                       </div>
                       <p className="text-[11px] text-[#7a6f99] dark:text-violet-200/75">
                         {formatRelativeTime(post.createdAt, lang)} ·{' '}
@@ -458,6 +478,76 @@ export function PostDetailModal({
                   </button>
                 </div>
 
+                {/* Quick Collections & Safety Strip */}
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  {onOpenCollections && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!currentUser) {
+                          onRequireAuth();
+                          return;
+                        }
+                        onOpenCollections(post.id);
+                      }}
+                      className="liquid-glass-subtle inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold text-[#4c3f6b] dark:text-violet-100"
+                    >
+                      <FolderPlus className="h-3.5 w-3.5 text-[#8b5cf6]" />
+                      {isAr ? 'حفظ في مجموعة' : 'Save to Collection'}
+                    </button>
+                  )}
+                  {!isOwner && onReportPost && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!currentUser) {
+                          onRequireAuth();
+                          return;
+                        }
+                        onReportPost(post);
+                      }}
+                      className="liquid-glass-subtle inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-semibold text-[#6c618a] dark:text-violet-200"
+                    >
+                      <Flag className="h-3.5 w-3.5 text-amber-500" />
+                      {isAr ? 'إبلاغ' : 'Report'}
+                    </button>
+                  )}
+                  {!isOwner && onHidePost && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!currentUser) {
+                          onRequireAuth();
+                          return;
+                        }
+                        onHidePost(post.id);
+                        onClose();
+                      }}
+                      className="liquid-glass-subtle inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-semibold text-[#6c618a] dark:text-violet-200"
+                    >
+                      <EyeOff className="h-3.5 w-3.5" />
+                      {isAr ? 'إخفاء' : 'Hide'}
+                    </button>
+                  )}
+                  {!isOwner && onBlockUser && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!currentUser) {
+                          onRequireAuth();
+                          return;
+                        }
+                        onBlockUser(post.author.id);
+                        onClose();
+                      }}
+                      className="liquid-glass-subtle inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-semibold text-rose-600 dark:text-rose-300"
+                    >
+                      <Ban className="h-3.5 w-3.5" />
+                      {isAr ? 'حظر' : 'Block'}
+                    </button>
+                  )}
+                </div>
+
                 {/* Comments */}
                 <div className="mt-4">
                   <h3 className="text-sm font-bold text-[#1e1633] dark:text-white tabular-nums">
@@ -468,62 +558,135 @@ export function PostDetailModal({
                     <p className="py-5 text-center text-xs text-[#7a6f99] dark:text-violet-200/70">{t.noComments}</p>
                   ) : (
                     <div className="mt-3 space-y-3">
-                      {comments.map((cmt) => (
-                        <div key={cmt.id} className="flex items-start gap-2.5">
-                          <Avatar src={cmt.author.avatarUrl} name={cmt.author.displayName} size={32} />
-                          <div className="min-w-0 flex-1 rounded-2xl border border-white/80 bg-white/70 dark:border-white/10 dark:bg-white/6 px-3.5 py-2.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="truncate text-xs font-bold text-[#1e1633] dark:text-white">
-                                {cmt.author.displayName}
-                              </span>
-                              <div className="flex items-center gap-2">
-                                <span className="text-[10.5px] text-[#8478a6] dark:text-violet-200/65">
-                                  {formatRelativeTime(cmt.createdAt, lang)}
+                      {comments.map((cmt) => {
+                        const isReply = Boolean(cmt.parentId);
+                        const parentComment = isReply ? comments.find((p) => p.id === cmt.parentId) : null;
+                        return (
+                          <div key={cmt.id} className={`flex items-start gap-2.5 ${isReply ? 'ms-8' : ''}`}>
+                            <Avatar src={cmt.author.avatarUrl} name={cmt.author.displayName} size={isReply ? 26 : 32} />
+                            <div className="min-w-0 flex-1 rounded-2xl border border-white/80 bg-white/70 dark:border-white/10 dark:bg-white/6 px-3.5 py-2.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1 truncate text-xs font-bold text-[#1e1633] dark:text-white">
+                                  {cmt.author.displayName}
+                                  {cmt.author.verified && (
+                                    <BadgeCheck className="h-3.5 w-3.5 shrink-0 fill-[#f04fa6] text-white dark:text-[#1f1734]" />
+                                  )}
                                 </span>
-                                {(currentUser?.id === cmt.authorId || isOwner) && (
+                                <div className="flex items-center gap-2">
+                                  <span className="text-[10.5px] text-[#8478a6] dark:text-violet-200/65">
+                                    {formatRelativeTime(cmt.createdAt, lang)}
+                                  </span>
                                   <button
                                     type="button"
-                                    onClick={() => void handleDeleteComment(cmt.id)}
-                                    aria-label={t.delete}
-                                    className="text-slate-400 hover:text-rose-500"
+                                    onClick={() => {
+                                      setReplyTo(cmt);
+                                      setCommentText((prev) =>
+                                        prev.includes(`@${cmt.author.username}`) ? prev : `@${cmt.author.username} `
+                                      );
+                                    }}
+                                    aria-label={isAr ? 'رد' : 'Reply'}
+                                    className="inline-flex items-center gap-0.5 text-[10.5px] font-bold text-[#7c3aed] dark:text-violet-300"
                                   >
-                                    <Trash2 className="h-3.5 w-3.5" />
+                                    <Reply className="h-3 w-3" />
                                   </button>
-                                )}
+                                  {(currentUser?.id === cmt.authorId || isOwner) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleDeleteComment(cmt.id)}
+                                      aria-label={t.delete}
+                                      className="text-slate-400 hover:text-rose-500"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
+                                </div>
                               </div>
+                              {parentComment && (
+                                <p className="mt-0.5 text-[10px] font-semibold text-[#7c3aed] dark:text-violet-300">
+                                  {isAr ? 'رد على' : 'Replying to'} @{parentComment.author.username}
+                                </p>
+                              )}
+                              <p className="mt-1 text-xs leading-relaxed text-[#4c3f6b] dark:text-violet-100/90 break-words">
+                                {cmt.content.split(/(\s+)/).map((tok, idx) => {
+                                  if (tok.startsWith('#') && tok.length > 1) {
+                                    const cleanTag = tok.slice(1).replace(/[^\p{L}\p{N}_]/gu, '');
+                                    return (
+                                      <button
+                                        key={idx}
+                                        type="button"
+                                        dir="ltr"
+                                        onClick={() => {
+                                          onSearchTag(cleanTag);
+                                          onClose();
+                                        }}
+                                        className="font-semibold text-[#f04fa6] hover:underline"
+                                      >
+                                        {tok}
+                                      </button>
+                                    );
+                                  }
+                                  if (tok.startsWith('@') && tok.length > 1) {
+                                    return (
+                                      <span key={idx} dir="ltr" className="font-semibold text-[#7c3aed] dark:text-violet-300">
+                                        {tok}
+                                      </span>
+                                    );
+                                  }
+                                  return <span key={idx}>{tok}</span>;
+                                })}
+                              </p>
                             </div>
-                            <p className="mt-1 text-xs leading-relaxed text-[#4c3f6b] dark:text-violet-100/90 break-words">
-                              {cmt.content}
-                            </p>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
               </div>
 
               {/* Sticky Comment Composer matching reference bottom bar */}
-              <form
-                onSubmit={(e) => void handleAddComment(e)}
-                className="flex items-center gap-2 border-t border-white/75 dark:border-white/10 bg-white/60 dark:bg-[#1f1734]/75 px-4 py-3 pb-safe backdrop-blur-2xl"
-              >
-                <input
-                  type="text"
-                  value={commentText}
-                  onChange={(e) => setCommentText(e.target.value)}
-                  placeholder={t.addCommentPlaceholder}
-                  className="liquid-input flex-1 rounded-full px-4 py-2.5 text-sm"
-                />
-                <button
-                  type="submit"
-                  disabled={sendingComment || !commentText.trim()}
-                  aria-label={t.send}
-                  className="liquid-pill-active flex h-11 w-11 shrink-0 items-center justify-center rounded-full disabled:opacity-45 transition-transform active:scale-90"
+              <div className="border-t border-white/75 dark:border-white/10 bg-white/60 dark:bg-[#1f1734]/75 backdrop-blur-2xl">
+                {replyTo && (
+                  <div className="flex items-center justify-between gap-2 px-4 pt-2 text-[11px] font-semibold text-[#7c3aed] dark:text-violet-200">
+                    <span>
+                      {isAr ? 'رد على تعليق' : 'Replying to'} @{replyTo.author.username}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setReplyTo(null)}
+                      className="rounded-full p-0.5 hover:bg-white/60 dark:hover:bg-white/10"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+                <form
+                  onSubmit={(e) => void handleAddComment(e)}
+                  className="flex items-center gap-2 px-4 py-3 pb-safe"
                 >
-                  <Send className="h-4 w-4" />
-                </button>
-              </form>
+                  <input
+                    type="text"
+                    value={commentText}
+                    onChange={(e) => setCommentText(e.target.value)}
+                    placeholder={
+                      replyTo
+                        ? isAr
+                          ? `اكتب رداً على @${replyTo.author.username}...`
+                          : `Reply to @${replyTo.author.username}...`
+                        : t.addCommentPlaceholder
+                    }
+                    className="liquid-input flex-1 rounded-full px-4 py-2.5 text-sm"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sendingComment || !commentText.trim()}
+                    aria-label={t.send}
+                    className="liquid-pill-active flex h-11 w-11 shrink-0 items-center justify-center rounded-full disabled:opacity-45 transition-transform active:scale-90"
+                  >
+                    <Send className="h-4 w-4" />
+                  </button>
+                </form>
+              </div>
             </div>
           </>
         )}

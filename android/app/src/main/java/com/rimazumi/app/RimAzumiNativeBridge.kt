@@ -19,7 +19,9 @@ class RimAzumiNativeBridge(
     private val onRequestMediaPermissions: () -> Unit,
     private val onSaveImage: (String, String) -> Boolean,
     private val onHasSeenIntro: () -> Boolean,
-    private val onMarkIntroSeen: () -> Unit
+    private val onMarkIntroSeen: () -> Unit,
+    private val onOpenExternalUrl: (String) -> Unit,
+    private val onShowNotification: (String, String) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -80,6 +82,22 @@ class RimAzumiNativeBridge(
     @JavascriptInterface
     fun requestNotificationPermission() {
         mainHandler.post { onRequestNotificationPermission() }
+    }
+
+    @JavascriptInterface
+    fun openExternalUrl(url: String?) {
+        val safeUrl = url?.trim().orEmpty()
+        if (safeUrl.startsWith("https://") || safeUrl.startsWith("http://")) {
+            mainHandler.post { onOpenExternalUrl(safeUrl) }
+        }
+    }
+
+    @JavascriptInterface
+    fun showNotification(title: String?, body: String?) {
+        val safeTitle = title?.trim().orEmpty().ifEmpty { context.getString(R.string.app_name) }
+        val safeBody = body?.trim().orEmpty()
+        if (safeBody.isEmpty()) return
+        mainHandler.post { onShowNotification(safeTitle, safeBody) }
     }
 
     @JavascriptInterface

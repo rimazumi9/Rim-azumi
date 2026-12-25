@@ -1,12 +1,17 @@
 import type {
+  CollectionItem,
   CommentItem,
   CurrentUser,
   FeedMode,
   GameCategory,
+  HashtagStat,
   NotificationItem,
+  NotificationType,
   OAuthProviderStatus,
   PostItem,
   PublicUser,
+  ReportItem,
+  SearchResults,
   UserSettings,
 } from './types';
 
@@ -58,6 +63,7 @@ interface LocalComment {
   id: string;
   postId: string;
   authorId: string;
+  parentId?: string;
   content: string;
   createdAt: string;
 }
@@ -72,12 +78,17 @@ interface LocalDatabase {
   likes: { userId: string; postId: string; createdAt: string }[];
   saves: { userId: string; postId: string; createdAt: string }[];
   follows: { followerId: string; followingId: string; createdAt: string }[];
+  blocks?: { blockerId: string; blockedId: string; createdAt: string }[];
+  hiddenPosts?: { userId: string; postId: string; createdAt: string }[];
+  collections?: CollectionItem[];
+  reports?: ReportItem[];
   notifications: {
     id: string;
     recipientId: string;
     actorId: string;
-    type: 'like' | 'save' | 'comment' | 'follow';
+    type: NotificationType;
     postId?: string;
+    conversationId?: string;
     commentPreview?: string;
     read: boolean;
     createdAt: string;
@@ -111,10 +122,10 @@ function isDemoUser(user: LocalUser): boolean {
 
 const DEFAULT_SETTINGS: UserSettings = {
   language: 'ar',
-  theme: 'light',
+  theme: 'system',
   glassIntensity: 'standard',
-  notifications: { likes: true, comments: true, follows: true },
-  privacy: { privateSaves: false, showActivity: true },
+  notifications: { likes: true, comments: true, follows: true, messages: true, mentions: true, replies: true },
+  privacy: { privateSaves: false, showActivity: true, allowMessages: 'everyone' },
 };
 
 function createId(prefix: string): string {
@@ -276,7 +287,7 @@ function createSeedDatabase(): LocalDatabase {
   ];
 
   return {
-    version: 2,
+    version: 3,
     activeUserId: null,
     users: [],
     games,
@@ -285,6 +296,10 @@ function createSeedDatabase(): LocalDatabase {
     likes: [],
     saves: [],
     follows: [],
+    blocks: [],
+    hiddenPosts: [],
+    collections: [],
+    reports: [],
     notifications: [],
   };
 }
@@ -351,8 +366,25 @@ function migrateLegacyDb(db: LocalDatabase): boolean {
     }
   }
 
-  if ((db.version || 1) < 2) {
-    db.version = 2;
+  if (!Array.isArray(db.blocks)) {
+    db.blocks = [];
+    migrated = true;
+  }
+  if (!Array.isArray(db.hiddenPosts)) {
+    db.hiddenPosts = [];
+    migrated = true;
+  }
+  if (!Array.isArray(db.collections)) {
+    db.collections = [];
+    migrated = true;
+  }
+  if (!Array.isArray(db.reports)) {
+    db.reports = [];
+    migrated = true;
+  }
+
+  if ((db.version || 1) < 3) {
+    db.version = 3;
     migrated = true;
   }
   return migrated;
@@ -454,7 +486,7 @@ function buildPostDto(db: LocalDatabase, post: LocalPost, viewerId?: string): Po
 
 function addNotification(
   db: LocalDatabase,
-  params: { recipientId: string; actorId: string; type: 'like' | 'save' | 'comment' | 'follow'; postId?: string; commentPreview?: string }
+  params: { recipientId: string; actorId: string; type: NotificationType; postId?: string; conversationId?: string; commentPreview?: string }
 ) {
   if (params.recipientId === params.actorId) return;
   const recipient = db.users.find((u) => u.id === params.recipientId);
@@ -465,6 +497,7 @@ function addNotification(
     actorId: params.actorId,
     type: params.type,
     postId: params.postId,
+    conversationId: params.conversationId,
     commentPreview: params.commentPreview?.slice(0, 90),
     read: false,
     createdAt: new Date().toISOString(),
@@ -647,7 +680,17 @@ export const localApi = {
       .filter((p): p is LocalPost => Boolean(p))
       .map((p) => buildPostDto(db, p, viewer?.id))
       .filter((p): p is PostItem => p !== null);
-    return { profile: buildPublicUser(db, target, viewer?.id), posts, savedPosts, likedPosts };
+    const collections = (db.collections || [])
+      .filter((c) => c.ownerId === target.id && (isMe || !c.isPrivate))
+      .map((c) => ({
+        ...c,
+        postsCount: c.postIds.length,
+        previewImages: c.postIds
+          .slice(0, 4)
+          .map((pid) => db.posts.find((p) => p.id === pid)?.imageUrl)
+          .filter((url): url is string => Boolean(url)),
+      }));
+    return { profile: buildPublicUser(db, target, viewer?.id), posts, savedPosts, likedPosts, collections };
   },
 
   toggleFollow: async (userId: string) => {
@@ -716,10 +759,12 @@ export const localApi = {
     return { url: dataUrl };
   },
 
-  getPosts: async (params: { gameId?: string; q?: string; sort?: 'latest' | 'trending'; authorId?: string; feed?: FeedMode }) => {
+  getPosts: async (params: { gameId?: string; q?: string; tag?: string; sort?: 'latest' | 'trending'; authorId?: string; feed?: FeedMode }) => {
     const db = getDb();
     const viewer = getActiveUser(db);
-    let items = [...db.posts];
+    const blockedIds = new Set((db.blocks || []).filter((b) => b.blockerId === viewer?.id).map((b) => b.blockedId));
+    const hiddenIds = new Set((db.hiddenPosts || []).filter((h) => h.userId === viewer?.id).map((h) => h.postId));
+    let items = db.posts.filter((p) => !blockedIds.has(p.authorId) && !hiddenIds.has(p.id));
     if (params.feed === 'following') {
       if (!viewer) return { posts: [] };
       const followingIds = new Set(db.follows.filter((f) => f.followerId === viewer.id).map((f) => f.followingId));
@@ -727,6 +772,10 @@ export const localApi = {
     }
     if (params.gameId && params.gameId !== 'all') {
       items = items.filter((p) => p.gameId === params.gameId);
+    }
+    if (params.tag?.trim()) {
+      const cleanTag = params.tag.replace(/^#+/, '').trim().toLowerCase();
+      items = items.filter((p) => p.hashtags.some((h) => h.replace(/^#+/, '').toLowerCase() === cleanTag));
     }
     if (params.authorId) {
       items = items.filter((p) => p.authorId === params.authorId);
@@ -874,19 +923,30 @@ export const localApi = {
     return { saved, savesCount: db.saves.filter((s) => s.postId === postId).length };
   },
 
-  addComment: async (postId: string, content: string) => {
+  addComment: async (postId: string, content: string, parentId?: string) => {
     const db = getDb();
     const me = requireActiveUser(db);
     const post = db.posts.find((p) => p.id === postId);
     if (!post) throw new Error('Post not found.');
+    const parent = parentId ? db.comments.find((c) => c.id === parentId && c.postId === postId) : undefined;
     const comment: LocalComment = {
       id: createId('c'),
       postId,
       authorId: me.id,
+      parentId: parent?.id,
       content: content.trim().slice(0, 600),
       createdAt: new Date().toISOString(),
     };
     db.comments.push(comment);
+    if (parent && parent.authorId !== me.id) {
+      addNotification(db, {
+        recipientId: parent.authorId,
+        actorId: me.id,
+        type: 'reply',
+        postId,
+        commentPreview: comment.content,
+      });
+    }
     addNotification(db, {
       recipientId: post.authorId,
       actorId: me.id,
@@ -950,5 +1010,227 @@ export const localApi = {
     });
     saveDb(db);
     return { ok: true as const };
+  },
+
+  getBlockedUsers: async (): Promise<{ users: PublicUser[] }> => {
+    const db = getDb();
+    const me = requireActiveUser(db);
+    const users = (db.blocks || [])
+      .filter((b) => b.blockerId === me.id)
+      .map((b) => db.users.find((u) => u.id === b.blockedId))
+      .filter((u): u is LocalUser => Boolean(u))
+      .map((u) => buildPublicUser(db, u, me.id));
+    return { users };
+  },
+
+  toggleBlock: async (userId: string) => {
+    const db = getDb();
+    const me = requireActiveUser(db);
+    if (!db.blocks) db.blocks = [];
+    const idx = db.blocks.findIndex((b) => b.blockerId === me.id && b.blockedId === userId);
+    let blocked = false;
+    if (idx >= 0) db.blocks.splice(idx, 1);
+    else {
+      db.blocks.push({ blockerId: me.id, blockedId: userId, createdAt: new Date().toISOString() });
+      blocked = true;
+    }
+    saveDb(db);
+    return { blocked };
+  },
+
+  toggleHidePost: async (postId: string) => {
+    const db = getDb();
+    const me = requireActiveUser(db);
+    if (!db.hiddenPosts) db.hiddenPosts = [];
+    const idx = db.hiddenPosts.findIndex((h) => h.userId === me.id && h.postId === postId);
+    let hidden = false;
+    if (idx >= 0) db.hiddenPosts.splice(idx, 1);
+    else {
+      db.hiddenPosts.push({ userId: me.id, postId, createdAt: new Date().toISOString() });
+      hidden = true;
+    }
+    saveDb(db);
+    return { hidden };
+  },
+
+  submitReport: async (body: { targetType: 'post' | 'user'; targetId: string; reason: string; details?: string }) => {
+    const db = getDb();
+    const me = requireActiveUser(db);
+    if (!db.reports) db.reports = [];
+    const report: ReportItem = {
+      id: createId('rpt'),
+      reporterId: me.id,
+      targetType: body.targetType,
+      targetId: body.targetId,
+      reason: body.reason,
+      details: body.details || '',
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    };
+    db.reports.unshift(report);
+    saveDb(db);
+    return { report };
+  },
+
+  getCollections: async (ownerId?: string): Promise<{ collections: CollectionItem[] }> => {
+    const db = getDb();
+    const viewer = getActiveUser(db);
+    const targetOwner = ownerId || viewer?.id || '';
+    const isOwner = targetOwner === viewer?.id;
+    const collections = (db.collections || [])
+      .filter((c) => c.ownerId === targetOwner && (isOwner || !c.isPrivate))
+      .map((c) => ({
+        ...c,
+        postsCount: c.postIds.filter((pid) => db.posts.some((p) => p.id === pid)).length,
+        previewImages: c.postIds
+          .map((pid) => db.posts.find((p) => p.id === pid)?.imageUrl)
+          .filter((x): x is string => Boolean(x))
+          .slice(0, 4),
+      }));
+    return { collections };
+  },
+
+  getCollectionDetail: async (id: string) => {
+    const db = getDb();
+    const viewer = getActiveUser(db);
+    const col = (db.collections || []).find((c) => c.id === id);
+    if (!col) throw new Error('Collection not found.');
+    const posts = col.postIds
+      .map((pid) => db.posts.find((p) => p.id === pid))
+      .filter((p): p is LocalPost => Boolean(p))
+      .map((p) => buildPostDto(db, p, viewer?.id))
+      .filter((p): p is PostItem => p !== null);
+    return { collection: { ...col, postsCount: posts.length }, posts };
+  },
+
+  createCollection: async (body: { name: string; description?: string; isPrivate?: boolean; postId?: string }) => {
+    const db = getDb();
+    const me = requireActiveUser(db);
+    if (!db.collections) db.collections = [];
+    const now = new Date().toISOString();
+    const postIds = body.postId ? [body.postId] : [];
+    const collection: CollectionItem = {
+      id: createId('col'),
+      ownerId: me.id,
+      name: body.name.trim(),
+      description: (body.description || '').trim(),
+      isPrivate: Boolean(body.isPrivate),
+      postIds,
+      postsCount: postIds.length,
+      previewImages: postIds
+        .map((pid) => db.posts.find((p) => p.id === pid)?.imageUrl)
+        .filter((x): x is string => Boolean(x)),
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.collections.unshift(collection);
+    saveDb(db);
+    return { collection };
+  },
+
+  updateCollection: async (id: string, body: { name?: string; description?: string; isPrivate?: boolean }) => {
+    const db = getDb();
+    const me = requireActiveUser(db);
+    const col = (db.collections || []).find((c) => c.id === id && c.ownerId === me.id);
+    if (!col) throw new Error('Collection not found.');
+    if (typeof body.name === 'string' && body.name.trim()) col.name = body.name.trim();
+    if (typeof body.description === 'string') col.description = body.description.trim();
+    if (typeof body.isPrivate === 'boolean') col.isPrivate = body.isPrivate;
+    col.updatedAt = new Date().toISOString();
+    saveDb(db);
+    return { collection: { ...col, postsCount: col.postIds.length } };
+  },
+
+  deleteCollection: async (id: string) => {
+    const db = getDb();
+    const me = requireActiveUser(db);
+    db.collections = (db.collections || []).filter((c) => !(c.id === id && c.ownerId === me.id));
+    saveDb(db);
+    return { ok: true as const };
+  },
+
+  toggleCollectionPost: async (collectionId: string, postId: string) => {
+    const db = getDb();
+    const me = requireActiveUser(db);
+    const col = (db.collections || []).find((c) => c.id === collectionId && c.ownerId === me.id);
+    if (!col) throw new Error('Collection not found.');
+    const idx = col.postIds.indexOf(postId);
+    let added = false;
+    if (idx >= 0) col.postIds.splice(idx, 1);
+    else {
+      col.postIds.unshift(postId);
+      added = true;
+    }
+    col.updatedAt = new Date().toISOString();
+    saveDb(db);
+    return { added, postIds: col.postIds, postsCount: col.postIds.length };
+  },
+
+  getTrendingHashtags: async (): Promise<{ hashtags: HashtagStat[] }> => {
+    const db = getDb();
+    const map = new Map<string, { tag: string; postsCount: number; sampleImageUrl: string; gameIds: Set<string> }>();
+    for (const p of db.posts) {
+      for (const raw of p.hashtags || []) {
+        const clean = raw.replace(/^#+/, '').trim();
+        if (!clean) continue;
+        const key = clean.toLowerCase();
+        const prev = map.get(key);
+        if (prev) {
+          prev.postsCount += 1;
+          prev.gameIds.add(p.gameId);
+        } else {
+          map.set(key, { tag: clean, postsCount: 1, sampleImageUrl: p.imageUrl, gameIds: new Set([p.gameId]) });
+        }
+      }
+    }
+    return {
+      hashtags: Array.from(map.values())
+        .sort((a, b) => b.postsCount - a.postsCount)
+        .map((x) => ({ tag: x.tag, postsCount: x.postsCount, sampleImageUrl: x.sampleImageUrl, gameIds: Array.from(x.gameIds) })),
+    };
+  },
+
+  suggestHashtags: async (gameId: string, q = ''): Promise<{ suggestions: string[] }> => {
+    const defaults: Record<string, string[]> = {
+      minecraft: ['Minecraft', 'Shaders', 'Build', 'Survival', 'Aesthetic'],
+      'free-fire': ['FreeFire', 'Booyah', 'Squad', 'Clutch', 'Headshot'],
+      'pubg-mobile': ['PUBGMobile', 'ChickenDinner', 'Sniper', 'Erangel'],
+      'genshin-impact': ['GenshinImpact', 'Teyvat', 'Photography', 'Scenery'],
+      roblox: ['Roblox', 'Showcase', 'Build', 'Aesthetic'],
+      fortnite: ['Fortnite', 'VictoryRoyale', 'Creative', 'Skins'],
+      'call-of-duty': ['CallOfDuty', 'CODM', 'Ranked', 'Sniper'],
+    };
+    const pool = defaults[gameId] || ['Gaming', 'Screenshot', 'Highlight', 'Aesthetic'];
+    const cleanQ = q.replace(/^#+/, '').trim().toLowerCase();
+    return { suggestions: pool.filter((t) => (!cleanQ ? true : t.toLowerCase().includes(cleanQ))) };
+  },
+
+  smartSearch: async (q: string): Promise<SearchResults> => {
+    const db = getDb();
+    const viewer = getActiveUser(db);
+    const clean = q.trim().toLowerCase();
+    const tagQ = clean.replace(/^#+/, '');
+    const activeUsers = db.users.map((u) => buildPublicUser(db, u, viewer?.id)).slice(0, 8);
+    const hashtags = (await localApi.getTrendingHashtags()).hashtags.filter((h) =>
+      !tagQ ? true : h.tag.toLowerCase().includes(tagQ)
+    );
+    if (!clean) {
+      return {
+        query: '',
+        users: activeUsers,
+        games: db.games.map((g) => buildGameDto(db, g)).slice(0, 8),
+        posts: [],
+        hashtags: hashtags.slice(0, 12),
+        activeUsers,
+      };
+    }
+    const users = db.users
+      .filter((u) => u.displayName.toLowerCase().includes(clean) || u.username.toLowerCase().includes(tagQ))
+      .map((u) => buildPublicUser(db, u, viewer?.id));
+    const games = db.games
+      .filter((g) => g.name.toLowerCase().includes(clean) || g.nameAr.toLowerCase().includes(clean))
+      .map((g) => buildGameDto(db, g));
+    const posts = (await localApi.getPosts({ q: clean })).posts;
+    return { query: clean, users, games, posts, hashtags, activeUsers };
   },
 };

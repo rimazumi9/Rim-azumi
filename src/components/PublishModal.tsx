@@ -42,6 +42,7 @@ export function PublishModal({
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [suggestedTags, setSuggestedTags] = useState<string[]>([]);
 
   useEffect(() => {
     if (!open) return;
@@ -63,6 +64,25 @@ export function PublishModal({
       setHashtags([]);
     }
   }, [open, editingPost, defaultGameId, games]);
+
+  useEffect(() => {
+    if (!open || !gameId) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      api
+        .suggestHashtags(gameId, tagDraft.replace(/^#+/, '').trim())
+        .then((res) => {
+          if (!cancelled) setSuggestedTags(res.suggestions || []);
+        })
+        .catch(() => {
+          if (!cancelled) setSuggestedTags([]);
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, gameId, tagDraft]);
 
   if (!open) return null;
 
@@ -384,6 +404,31 @@ export function PublishModal({
                 </button>
               </div>
             </div>
+            {suggestedTags.length > 0 && hashtags.length < 10 && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 px-1">
+                {suggestedTags
+                  .filter((s) => !hashtags.some((h) => h.toLowerCase() === s.toLowerCase()))
+                  .slice(0, 8)
+                  .map((suggestion) => (
+                    <button
+                      key={suggestion}
+                      type="button"
+                      dir="ltr"
+                      onClick={() => {
+                        setHashtags((prev) =>
+                          prev.some((h) => h.toLowerCase() === suggestion.toLowerCase()) || prev.length >= 10
+                            ? prev
+                            : [...prev, suggestion]
+                        );
+                        setTagDraft('');
+                      }}
+                      className="rounded-full border border-violet-200/80 bg-white/65 px-2.5 py-0.5 text-[11px] font-semibold text-[#6d28d9] transition hover:bg-violet-100 dark:border-white/15 dark:bg-white/10 dark:text-violet-200"
+                    >
+                      + #{suggestion}
+                    </button>
+                  ))}
+              </div>
+            )}
           </div>
 
           {error && (

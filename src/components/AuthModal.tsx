@@ -3,7 +3,7 @@ import { X, Mail, Lock, User as UserIcon, AtSign, Copy, Check, AlertCircle } fro
 import { api } from '../api';
 import { getTranslations } from '../i18n';
 import type { CurrentUser, Language, OAuthProviderStatus } from '../types';
-import { copyTextSafely } from '../utils/platform';
+import { copyTextSafely, isAndroidNativeApp, openExternalUrlNatively } from '../utils/platform';
 import { BrandCrownIcon } from './BrandMark';
 
 interface AuthModalProps {
@@ -16,9 +16,13 @@ interface AuthModalProps {
 type ProviderId = 'google' | 'facebook' | 'x';
 
 export function AuthModal({ open, lang, onClose, onAuthenticated }: AuthModalProps) {
+  const isAr = lang === 'ar';
   const t = getTranslations(lang);
   const [showEmailForm, setShowEmailForm] = useState(false);
-  const [mode, setMode] = useState<'register' | 'login'>('register');
+  const [mode, setMode] = useState<'register' | 'login' | 'recover'>('register');
+  const [recoveryStep, setRecoveryStep] = useState<'request' | 'confirm'>('request');
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const [recoveryMsg, setRecoveryMsg] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -34,6 +38,9 @@ export function AuthModal({ open, lang, onClose, onAuthenticated }: AuthModalPro
   useEffect(() => {
     if (!open) return;
     setError('');
+    setRecoveryMsg('');
+    setRecoveryStep('request');
+    setRecoveryCode('');
     setSetupProvider(null);
     setShowEmailForm(false);
     api.getProviders().then(setProviders).catch(() => {});
@@ -72,7 +79,12 @@ export function AuthModal({ open, lang, onClose, onAuthenticated }: AuthModalPro
     setSetupProvider(null);
     setOauthBusy(provider);
     try {
-      const { url } = await api.getOAuthUrl(provider);
+      const nativeAndroid = isAndroidNativeApp();
+      const { url } = await api.getOAuthUrl(provider, nativeAndroid ? 'android' : 'web');
+      if (nativeAndroid && openExternalUrlNatively(url)) {
+        setOauthBusy(null);
+        return;
+      }
       const win = window.open(url, 'rim_azumi_oauth', 'width=560,height=680');
       if (!win) {
         setOauthBusy(null);
@@ -111,6 +123,26 @@ export function AuthModal({ open, lang, onClose, onAuthenticated }: AuthModalPro
     setError('');
     setSubmitting(true);
     try {
+      if (mode === 'recover') {
+        if (recoveryStep === 'request') {
+          const res = await api.requestRecovery(email);
+          setRecoveryMsg(
+            res.message ||
+              (isAr
+                ? 'تم تسجيل طلب الاستعادة. أدخل رمز التحقق لمتابعة تغيير كلمة المرور.'
+                : 'Recovery request recorded. Enter your verification code to reset password.')
+          );
+          setRecoveryStep('confirm');
+        } else {
+          await api.confirmRecovery({ email, code: recoveryCode, newPassword: password });
+          setRecoveryMsg(isAr ? 'تم تحديث كلمة المرور بنجاح. يمكنك تسجيل الدخول الآن.' : 'Password reset! You can sign in now.');
+          setMode('login');
+          setRecoveryStep('request');
+          setRecoveryCode('');
+          setPassword('');
+        }
+        return;
+      }
       if (mode === 'login') {
         const res = await api.login({ email, password });
         onAuthenticated(res.user);
@@ -336,19 +368,49 @@ export function AuthModal({ open, lang, onClose, onAuthenticated }: AuthModalPro
                     className="liquid-input w-full rounded-full py-2.5 ps-10 pe-4 text-sm text-start"
                   />
                 </div>
-                <div className="relative">
-                  <Lock className="pointer-events-none absolute top-1/2 start-3.5 h-4 w-4 -translate-y-1/2 text-violet-400" />
-                  <input
-                    type="password"
-                    required
-                    minLength={8}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={mode === 'register' ? `${t.password} (${t.passwordHint})` : t.password}
-                    dir="ltr"
-                    className="liquid-input w-full rounded-full py-2.5 ps-10 pe-4 text-sm text-start"
-                  />
-                </div>
+                {mode === 'recover' && recoveryStep === 'confirm' && (
+                  <div className="relative">
+                    <Lock className="pointer-events-none absolute top-1/2 start-3.5 h-4 w-4 -translate-y-1/2 text-violet-400" />
+                    <input
+                      type="text"
+                      required
+                      value={recoveryCode}
+                      onChange={(e) => setRecoveryCode(e.target.value)}
+                      placeholder={isAr ? 'رمز الاستعادة' : 'Recovery code'}
+                      dir="ltr"
+                      className="liquid-input w-full rounded-full py-2.5 ps-10 pe-4 text-sm text-start"
+                    />
+                  </div>
+                )}
+                {(mode !== 'recover' || recoveryStep === 'confirm') && (
+                  <div className="relative">
+                    <Lock className="pointer-events-none absolute top-1/2 start-3.5 h-4 w-4 -translate-y-1/2 text-violet-400" />
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder={
+                        mode === 'recover'
+                          ? isAr
+                            ? 'كلمة المرور الجديدة'
+                            : 'New password'
+                          : mode === 'register'
+                          ? `${t.password} (${t.passwordHint})`
+                          : t.password
+                      }
+                      dir="ltr"
+                      className="liquid-input w-full rounded-full py-2.5 ps-10 pe-4 text-sm text-start"
+                    />
+                  </div>
+                )}
+
+                {recoveryMsg && (
+                  <p className="rounded-2xl bg-emerald-500/15 px-3 py-2 text-xs font-medium text-emerald-800">
+                    {recoveryMsg}
+                  </p>
+                )}
 
                 {error && (
                   <p className="rounded-2xl bg-rose-500/15 px-3 py-2 text-xs font-medium text-rose-700">
@@ -361,17 +423,53 @@ export function AuthModal({ open, lang, onClose, onAuthenticated }: AuthModalPro
                   disabled={submitting}
                   className="liquid-btn-primary mt-1 flex min-h-[46px] w-full items-center justify-center rounded-full text-sm font-bold disabled:opacity-60"
                 >
-                  {submitting ? t.loading : mode === 'login' ? t.signIn : t.signUp}
+                  {submitting
+                    ? t.loading
+                    : mode === 'recover'
+                    ? recoveryStep === 'request'
+                      ? isAr
+                        ? 'طلب رمز استعادة'
+                        : 'Request recovery code'
+                      : isAr
+                      ? 'تأكيد كلمة المرور الجديدة'
+                      : 'Reset password'
+                    : mode === 'login'
+                    ? t.signIn
+                    : t.signUp}
                 </button>
               </form>
 
-              <button
-                type="button"
-                onClick={() => setShowEmailForm(false)}
-                className="mt-3 w-full text-center text-xs font-semibold text-violet-800/80 hover:underline"
-              >
-                {t.orEmail} — Google / Facebook / X
-              </button>
+              <div className="mt-3 flex items-center justify-between gap-2 text-xs font-semibold text-violet-800/80">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError('');
+                    setRecoveryMsg('');
+                    if (mode === 'recover') {
+                      setMode('login');
+                    } else {
+                      setMode('recover');
+                      setRecoveryStep('request');
+                    }
+                  }}
+                  className="hover:underline"
+                >
+                  {mode === 'recover'
+                    ? isAr
+                      ? 'العودة لتسجيل الدخول'
+                      : 'Back to sign in'
+                    : isAr
+                    ? 'نسيت كلمة المرور؟'
+                    : 'Forgot password?'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowEmailForm(false)}
+                  className="hover:underline"
+                >
+                  Google / Facebook / X
+                </button>
+              </div>
             </div>
           )}
 

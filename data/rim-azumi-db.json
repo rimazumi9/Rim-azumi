@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "users": [],
   "sessions": [],
   "games": [
@@ -114,5 +114,18 @@
   "likes": [],
   "saves": [],
   "follows": [],
-  "notifications": []
+  "notifications": [],
+  "conversations": [],
+  "messages": [],
+  "blocks": [],
+  "hiddenPosts": [],
+  "collections": [],
+  "reports": [],
+  "verificationRequests": [],
+  "passwordResets": [],
+  "activityLogs": [],
+  "adminMeta": {
+    "setupClaimed": false,
+    "passwordHash": null
+  }
 }

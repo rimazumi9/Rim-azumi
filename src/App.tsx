@@ -12,12 +12,21 @@ import {
   Clock,
   Gamepad2,
   LayoutGrid,
+  MessageCircle,
+  Hash,
 } from 'lucide-react';
-import { api } from './api';
+import { api, getSessionToken } from './api';
 import { getLanguageDir, getTranslations } from './i18n';
-import { hasSeenIntro, markIntroSeen, shareTextNatively } from './utils/platform';
+import {
+  hasSeenIntro,
+  markIntroSeen,
+  shareTextNatively,
+  showBrowserOrNativeNotification,
+} from './utils/platform';
+import { realtimeClient } from './utils/realtime';
 import {
   SUPPORTED_LANGUAGES,
+  type CollectionItem,
   type CurrentUser,
   type FeedMode,
   type GameCategory,
@@ -41,6 +50,12 @@ import { PublishModal } from './components/PublishModal';
 import { NotificationsView } from './components/NotificationsView';
 import { ProfileView } from './components/ProfileView';
 import { SettingsModal } from './components/SettingsModal';
+import { MessagesView } from './components/MessagesView';
+import { SmartSearchModal } from './components/SmartSearchModal';
+import { HashtagView } from './components/HashtagView';
+import { CollectionsModal } from './components/CollectionsModal';
+import { ReportModal } from './components/ReportModal';
+import { AdminDashboardModal } from './components/AdminDashboardModal';
 
 const PREF_KEY = 'rim_azumi_ui_prefs_v1';
 
@@ -50,9 +65,10 @@ function readUiPrefs(): { lang: Language; theme: ThemeMode; glass: GlassIntensit
     if (raw) {
       const p = JSON.parse(raw) as Partial<{ lang: Language; theme: ThemeMode; glass: GlassIntensity }>;
       const validLang = SUPPORTED_LANGUAGES.some((opt) => opt.code === p.lang) ? (p.lang as Language) : 'ar';
+      const validTheme: ThemeMode = p.theme === 'dark' || p.theme === 'system' ? p.theme : 'light';
       return {
         lang: validLang,
-        theme: p.theme === 'dark' ? 'dark' : 'light',
+        theme: validTheme,
         glass: p.glass === 'subtle' || p.glass === 'rich' ? p.glass : 'standard',
       };
     }
@@ -93,15 +109,19 @@ export default function App() {
 
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
 
   const [viewingUserId, setViewingUserId] = useState<string | null>(null);
+  const [dmInitialUserId, setDmInitialUserId] = useState<string | null>(null);
+  const [activeHashtag, setActiveHashtag] = useState<string | null>(null);
   const [profileData, setProfileData] = useState<{
     profile: PublicUser | null;
     posts: PostItem[];
     savedPosts: PostItem[];
     likedPosts: PostItem[];
+    collections: CollectionItem[];
     loading: boolean;
-  }>({ profile: null, posts: [], savedPosts: [], likedPosts: [], loading: false });
+  }>({ profile: null, posts: [], savedPosts: [], likedPosts: [], collections: [], loading: false });
 
   // Modals
   const [authOpen, setAuthOpen] = useState(false);
@@ -110,6 +130,15 @@ export default function App() {
   const [addGameOpen, setAddGameOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [detailPostId, setDetailPostId] = useState<string | null>(null);
+  const [smartSearchOpen, setSmartSearchOpen] = useState(false);
+  const [collectionsModal, setCollectionsModal] = useState<{ open: boolean; postId?: string }>({ open: false });
+  const [reportTarget, setReportTarget] = useState<{
+    open: boolean;
+    targetType: 'post' | 'user';
+    targetId: string;
+    targetLabel?: string;
+  }>({ open: false, targetType: 'post', targetId: '' });
+  const [adminOpen, setAdminOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const t = getTranslations(lang);
@@ -125,9 +154,23 @@ export default function App() {
     const root = document.documentElement;
     root.lang = lang;
     root.dir = getLanguageDir(lang);
-    root.classList.toggle('dark', theme === 'dark');
     root.setAttribute('data-glass', glassIntensity);
     writeUiPrefs({ lang, theme, glass: glassIntensity });
+
+    const applyTheme = () => {
+      const prefersDark =
+        typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      root.classList.toggle('dark', theme === 'dark' || (theme === 'system' && prefersDark));
+    };
+    applyTheme();
+
+    if (theme === 'system' && typeof window.matchMedia === 'function') {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      const handler = () => applyTheme();
+      mq.addEventListener('change', handler);
+      return () => mq.removeEventListener('change', handler);
+    }
+    return undefined;
   }, [lang, theme, glassIntensity]);
 
   useEffect(() => {
@@ -203,12 +246,42 @@ export default function App() {
         posts: res.posts,
         savedPosts: res.savedPosts,
         likedPosts: res.likedPosts || [],
+        collections: res.collections || [],
         loading: false,
       });
     } catch {
-      setProfileData({ profile: null, posts: [], savedPosts: [], likedPosts: [], loading: false });
+      setProfileData({ profile: null, posts: [], savedPosts: [], likedPosts: [], collections: [], loading: false });
     }
   }, []);
+
+  const handleOAuthHandoff = useCallback(
+    async (code: string, errorMsg: string) => {
+      if (errorMsg) {
+        notify(
+          lang === 'ar'
+            ? `تعذّر إتمام تسجيل الدخول: ${errorMsg}`
+            : `Sign-in failed: ${errorMsg}`
+        );
+        return;
+      }
+      if (!code) return;
+      try {
+        const res = await api.exchangeOAuthCode(code);
+        setCurrentUser(res.user);
+        setUnreadCount(res.user.unreadNotificationsCount || 0);
+        setUnreadMessagesCount(res.user.unreadMessagesCount || 0);
+        setAuthOpen(false);
+        setActiveTab('home');
+        notify(lang === 'ar' ? 'تم تسجيل الدخول بنجاح!' : 'Signed in successfully!');
+        void loadPosts();
+        void loadNotifications();
+        void loadSuggestedUsers();
+      } catch (err) {
+        notify((err as Error).message || (lang === 'ar' ? 'رمز تسجيل الدخول غير صالح أو منتهي.' : 'OAuth code invalid or expired.'));
+      }
+    },
+    [lang, notify, loadPosts, loadNotifications, loadSuggestedUsers]
+  );
 
   useEffect(() => {
     void loadGames();
@@ -218,6 +291,7 @@ export default function App() {
         if (user) {
           setCurrentUser(user);
           setUnreadCount(user.unreadNotificationsCount);
+          setUnreadMessagesCount(user.unreadMessagesCount || 0);
         }
       })
       .catch(() => {});
@@ -225,7 +299,60 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const linkedPost = params.get('post');
     if (linkedPost) setDetailPostId(linkedPost);
-  }, [loadGames]);
+
+    const oauthCode = params.get('oauth_code');
+    const oauthError = params.get('oauth_error');
+    if (oauthCode || oauthError) {
+      params.delete('oauth_code');
+      params.delete('oauth_provider');
+      params.delete('oauth_error');
+      const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+      void handleOAuthHandoff(oauthCode || '', oauthError || '');
+    }
+  }, [loadGames, handleOAuthHandoff]);
+
+  // Listen for native Android Chrome Custom Tab OAuth events
+  useEffect(() => {
+    const onNativeOAuth = (event: Event) => {
+      const detail = (event as CustomEvent<{ code?: string; provider?: string; error?: string }>).detail || {};
+      void handleOAuthHandoff(detail.code || '', detail.error || '');
+    };
+    window.addEventListener('rimazumi-oauth', onNativeOAuth);
+    return () => window.removeEventListener('rimazumi-oauth', onNativeOAuth);
+  }, [handleOAuthHandoff]);
+
+  // Real-time WebSocket connection for DMs & push notifications
+  useEffect(() => {
+    if (!currentUser) {
+      realtimeClient.disconnect();
+      return;
+    }
+    realtimeClient.connect(getSessionToken());
+    const unsub = realtimeClient.subscribe((ev) => {
+      if (ev.type === 'notif:new') {
+        setNotifications((prev) => [ev.notification, ...prev.filter((n) => n.id !== ev.notification.id)]);
+        setUnreadCount(ev.unreadCount);
+        const label = ev.notification.actor?.displayName || 'RIM AZUMI';
+        const body =
+          ev.notification.commentPreview ||
+          (lang === 'ar' ? 'لديك إشعار جديد' : 'You have a new notification');
+        notify(`${label}: ${body}`);
+        showBrowserOrNativeNotification(label, body);
+      } else if (ev.type === 'dm:new') {
+        if (activeTab !== 'messages') {
+          setUnreadMessagesCount((c) => c + 1);
+          const senderName = ev.sender?.displayName || 'RIM AZUMI';
+          const body = ev.message.text || (lang === 'ar' ? 'أرسل لك صورة' : 'Sent you an image');
+          notify(`${senderName}: ${body}`);
+          showBrowserOrNativeNotification(senderName, body);
+        }
+      }
+    });
+    return () => {
+      unsub();
+    };
+  }, [currentUser?.id, activeTab, lang, notify]);
 
   useEffect(() => {
     void loadPosts();
@@ -435,10 +562,86 @@ export default function App() {
     }
   };
 
+  const handleBlockUser = async (userId: string) => {
+    if (!currentUser) {
+      setAuthOpen(true);
+      return;
+    }
+    try {
+      const res = await api.toggleBlock(userId);
+      notify(
+        res.blocked
+          ? lang === 'ar'
+            ? 'تم حظر المستخدم'
+            : 'User blocked'
+          : lang === 'ar'
+          ? 'تم إلغاء حظر المستخدم'
+          : 'User unblocked'
+      );
+      if (res.blocked) {
+        setPosts((prev) => prev.filter((p) => p.author.id !== userId));
+      } else {
+        void loadPosts();
+      }
+      if (activeTab === 'profile' && viewingUserId === userId) {
+        void loadProfile(userId);
+      }
+    } catch (err) {
+      notify((err as Error).message);
+    }
+  };
+
+  const handleHidePost = async (postId: string) => {
+    if (!currentUser) {
+      setAuthOpen(true);
+      return;
+    }
+    try {
+      const res = await api.toggleHidePost(postId);
+      if (res.hidden) {
+        setPosts((prev) => prev.filter((p) => p.id !== postId));
+      }
+      notify(
+        res.hidden
+          ? lang === 'ar'
+            ? 'تم إخفاء المنشور'
+            : 'Post hidden'
+          : lang === 'ar'
+          ? 'تم إظهار المنشور'
+          : 'Post unhidden'
+      );
+    } catch (err) {
+      notify((err as Error).message);
+    }
+  };
+
+  const openHashtag = (tag: string) => {
+    const clean = tag.replace(/^#+/, '').trim();
+    if (!clean) return;
+    setActiveHashtag(clean);
+    setSelectedGameId('all');
+    setActiveTab('home');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const openMessageWithUser = (userId: string) => {
+    if (!currentUser) {
+      setAuthOpen(true);
+      return;
+    }
+    setActiveHashtag(null);
+    setDmInitialUserId(userId);
+    setActiveTab('messages');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const selectedGame = selectedGameId !== 'all' ? games.find((g) => g.id === selectedGameId) : null;
 
   const hideMobileGlobalHeader =
-    activeTab === 'explore' || activeTab === 'profile' || (activeTab === 'home' && Boolean(selectedGame));
+    activeTab === 'explore' ||
+    activeTab === 'profile' ||
+    activeTab === 'messages' ||
+    (activeTab === 'home' && (Boolean(selectedGame) || Boolean(activeHashtag)));
 
   return (
     <div className="relative min-h-[100dvh] text-[#1e1633] dark:text-[#f7f4ff]">
@@ -475,6 +678,7 @@ export default function App() {
             type="button"
             onClick={() => {
               setSelectedGameId('all');
+              setActiveHashtag(null);
               setGameSubFilter('all');
               setSearchQuery('');
               setActiveTab('home');
@@ -491,12 +695,15 @@ export default function App() {
           </button>
 
           {/* Desktop 3-zone Nav */}
-          <nav className="hidden lg:flex items-center gap-7 text-sm font-semibold text-[#5c5079] dark:text-violet-200/80">
+          <nav className="hidden lg:flex items-center gap-6 text-sm font-semibold text-[#5c5079] dark:text-violet-200/80">
             <button
               type="button"
-              onClick={() => setActiveTab('home')}
+              onClick={() => {
+                setActiveHashtag(null);
+                setActiveTab('home');
+              }}
               className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors ${
-                activeTab === 'home'
+                activeTab === 'home' && !activeHashtag
                   ? 'text-[#f04fa6] border-b-2 border-[#f04fa6]'
                   : 'hover:text-[#1e1633] dark:hover:text-white'
               }`}
@@ -505,7 +712,10 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab('explore')}
+              onClick={() => {
+                setActiveHashtag(null);
+                setActiveTab('explore');
+              }}
               className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors ${
                 activeTab === 'explore'
                   ? 'text-[#f04fa6] border-b-2 border-[#f04fa6]'
@@ -516,7 +726,25 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab('notifications')}
+              onClick={() => {
+                setActiveHashtag(null);
+                setActiveTab('messages');
+              }}
+              className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors tabular-nums ${
+                activeTab === 'messages'
+                  ? 'text-[#f04fa6] border-b-2 border-[#f04fa6]'
+                  : 'hover:text-[#1e1633] dark:hover:text-white'
+              }`}
+            >
+              {lang === 'ar' ? 'الرسائل' : 'Messages'}
+              {unreadMessagesCount > 0 ? ` (${unreadMessagesCount})` : ''}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveHashtag(null);
+                setActiveTab('notifications');
+              }}
               className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors tabular-nums ${
                 activeTab === 'notifications'
                   ? 'text-[#f04fa6] border-b-2 border-[#f04fa6]'
@@ -529,6 +757,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
+                setActiveHashtag(null);
                 setViewingUserId(null);
                 setActiveTab('profile');
               }}
@@ -570,7 +799,22 @@ export default function App() {
 
       {/* Main Content */}
       <main className={`mx-auto max-w-7xl px-3.5 pb-28 sm:px-6 lg:pb-14 lg:pt-6 ${hideMobileGlobalHeader ? 'pt-safe lg:pt-6' : 'pt-3'}`}>
-        {activeTab === 'home' && (
+        {activeTab === 'home' && activeHashtag ? (
+          <HashtagView
+            tag={activeHashtag}
+            language={lang}
+            onBack={() => setActiveHashtag(null)}
+            onSelectPost={(p) => setDetailPostId(p.id)}
+            onToggleLike={(p) => void handleToggleLike(p)}
+            onToggleSave={(p) => void handleToggleSave(p)}
+            onSelectAuthor={openAuthorProfile}
+            onSelectGame={(gid) => {
+              setActiveHashtag(null);
+              openGameSection(gid);
+            }}
+            onSelectHashtag={openHashtag}
+          />
+        ) : activeTab === 'home' && (
           <div className="animate-page-enter space-y-3.5">
             {/* Reference Rounded Frosted Search Bar + Chips (hidden on mobile Game Category page to match screen 5) */}
             <div className={selectedGame ? 'hidden lg:block space-y-3.5' : 'space-y-3'}>
@@ -582,18 +826,28 @@ export default function App() {
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder={t.searchPlaceholder}
-                    className="liquid-input w-full rounded-full py-2.5 ps-11 pe-10 text-sm backdrop-blur-xl"
+                    className="liquid-input w-full rounded-full py-2.5 ps-11 pe-20 text-sm backdrop-blur-xl"
                   />
-                  {searchQuery && (
+                  <div className="absolute top-1/2 end-2 flex -translate-y-1/2 items-center gap-1">
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        aria-label={t.close}
+                        className="rounded-full p-1 text-[#7a6f99] hover:text-[#1e1633]"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => setSearchQuery('')}
-                      aria-label={t.close}
-                      className="absolute top-1/2 end-3 -translate-y-1/2 rounded-full p-1 text-[#7a6f99] hover:text-[#1e1633]"
+                      onClick={() => setSmartSearchOpen(true)}
+                      aria-label={lang === 'ar' ? 'بحث ذكي' : 'Smart Search'}
+                      className="rounded-full bg-violet-100/90 p-1.5 text-[#7c3aed] transition hover:bg-violet-200/80 dark:bg-violet-500/25 dark:text-violet-200"
                     >
-                      <X className="h-4 w-4" />
+                      <Hash className="h-3.5 w-3.5" />
                     </button>
-                  )}
+                  </div>
                 </div>
 
                 {/* Compact sort toggle on desktop; subtle icon button on mobile */}
@@ -985,6 +1239,19 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'messages' && (
+          <MessagesView
+            language={lang}
+            currentUser={currentUser}
+            initialUserId={dmInitialUserId}
+            onClearInitialUser={() => setDmInitialUserId(null)}
+            onRequireAuth={() => setAuthOpen(true)}
+            onOpenProfile={openAuthorProfile}
+            onUnreadChange={setUnreadMessagesCount}
+            onToast={notify}
+          />
+        )}
+
         {activeTab === 'notifications' && (
           <NotificationsView
             lang={lang}
@@ -995,6 +1262,7 @@ export default function App() {
             onMarkAllRead={() => void handleMarkAllRead()}
             onOpenPost={(id) => setDetailPostId(id)}
             onOpenUser={openAuthorProfile}
+            onOpenConversation={(_convId, actorId) => openMessageWithUser(actorId)}
           />
         )}
 
@@ -1006,6 +1274,7 @@ export default function App() {
             posts={profileData.posts}
             savedPosts={profileData.savedPosts}
             likedPosts={profileData.likedPosts}
+            collections={profileData.collections}
             loading={profileData.loading}
             isViewingOther={Boolean(viewingUserId && viewingUserId !== currentUser?.id)}
             onBackToOwn={() => {
@@ -1015,6 +1284,17 @@ export default function App() {
             onRequireAuth={() => setAuthOpen(true)}
             onOpenSettings={() => setSettingsOpen(true)}
             onToggleFollow={(uid) => void handleToggleFollowProfile(uid)}
+            onMessageUser={openMessageWithUser}
+            onBlockUser={(uid) => void handleBlockUser(uid)}
+            onReportUser={(u) =>
+              setReportTarget({
+                open: true,
+                targetType: 'user',
+                targetId: u.id,
+                targetLabel: `@${u.username}`,
+              })
+            }
+            onOpenCollections={() => setCollectionsModal({ open: true })}
             onOpenPost={(p) => setDetailPostId(p.id)}
             onToggleLike={(p) => void handleToggleLike(p)}
             onToggleSave={(p) => void handleToggleSave(p)}
@@ -1066,20 +1346,23 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setActiveTab('notifications')}
+            onClick={() => {
+              setActiveHashtag(null);
+              setActiveTab('messages');
+            }}
             className={`relative flex min-h-[46px] flex-col items-center justify-center rounded-2xl transition-all active:scale-90 ${
-              activeTab === 'notifications' ? 'text-[#f04fa6]' : 'text-[#5f537e] dark:text-violet-200/75'
+              activeTab === 'messages' ? 'text-[#f04fa6]' : 'text-[#5f537e] dark:text-violet-200/75'
             }`}
           >
             <div className="relative">
-              <Bell className={`h-5 w-5 ${activeTab === 'notifications' ? 'fill-[#f04fa6]' : ''}`} />
-              {unreadCount > 0 && (
-                <span className="absolute -top-1.5 -end-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-extrabold text-white tabular-nums ring-2 ring-white dark:ring-[#1f1734]">
-                  {unreadCount > 9 ? '9+' : unreadCount}
+              <MessageCircle className={`h-5 w-5 ${activeTab === 'messages' ? 'fill-[#f04fa6]/25 stroke-[2.4]' : ''}`} />
+              {unreadMessagesCount > 0 && (
+                <span className="absolute -top-1.5 -end-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#f04fa6] px-1 text-[9px] font-extrabold text-white tabular-nums ring-2 ring-white dark:ring-[#1f1734]">
+                  {unreadMessagesCount > 9 ? '9+' : unreadMessagesCount}
                 </span>
               )}
             </div>
-            <span className="mt-0.5 text-[10px] font-bold">{t.navNotifications}</span>
+            <span className="mt-0.5 text-[10px] font-bold">{lang === 'ar' ? 'الرسائل' : 'Messages'}</span>
           </button>
 
           <button
@@ -1112,6 +1395,7 @@ export default function App() {
         onAuthenticated={(user) => {
           setCurrentUser(user);
           setUnreadCount(user.unreadNotificationsCount);
+          setUnreadMessagesCount(user.unreadMessagesCount || 0);
           setViewingUserId(null);
           setActiveTab('home');
           void loadPosts();
@@ -1158,11 +1442,18 @@ export default function App() {
         }}
         onSelectGame={openGameSection}
         onSelectAuthor={openAuthorProfile}
-        onSearchTag={(tag) => {
-          setSearchQuery(tag);
-          setSelectedGameId('all');
-          setActiveTab('home');
-        }}
+        onSearchTag={openHashtag}
+        onOpenCollections={(postId) => setCollectionsModal({ open: true, postId })}
+        onReportPost={(post) =>
+          setReportTarget({
+            open: true,
+            targetType: 'post',
+            targetId: post.id,
+            targetLabel: post.title,
+          })
+        }
+        onHidePost={(pid) => void handleHidePost(pid)}
+        onBlockUser={(uid) => void handleBlockUser(uid)}
         onNotify={notify}
       />
 
@@ -1186,12 +1477,57 @@ export default function App() {
           setCurrentUser(null);
           setNotifications([]);
           setUnreadCount(0);
+          setUnreadMessagesCount(0);
           setViewingUserId(null);
+          setActiveHashtag(null);
           setActiveTab('home');
           void loadPosts();
         }}
         onReplayIntro={() => setShowSplash(true)}
+        onOpenAdmin={() => setAdminOpen(true)}
         onNotify={notify}
+      />
+
+      <SmartSearchModal
+        open={smartSearchOpen}
+        language={lang}
+        onClose={() => setSmartSearchOpen(false)}
+        onSelectPost={(p) => setDetailPostId(p.id)}
+        onSelectGame={(gid) => openGameSection(gid)}
+        onSelectHashtag={openHashtag}
+        onSelectUser={openAuthorProfile}
+      />
+
+      <CollectionsModal
+        open={collectionsModal.open}
+        language={lang}
+        postId={collectionsModal.postId}
+        onClose={() => {
+          setCollectionsModal({ open: false });
+          if (currentUser && activeTab === 'profile') {
+            void loadProfile(viewingUserId || currentUser.id);
+          }
+        }}
+        onToast={notify}
+      />
+
+      <ReportModal
+        open={reportTarget.open}
+        language={lang}
+        targetType={reportTarget.targetType}
+        targetId={reportTarget.targetId}
+        targetLabel={reportTarget.targetLabel}
+        onClose={() => setReportTarget((prev) => ({ ...prev, open: false }))}
+        onToast={notify}
+      />
+
+      <AdminDashboardModal
+        open={adminOpen}
+        language={lang}
+        currentUser={currentUser}
+        onClose={() => setAdminOpen(false)}
+        onUserUpdated={(user) => setCurrentUser(user)}
+        onToast={notify}
       />
     </div>
   );

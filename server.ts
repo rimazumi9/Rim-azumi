@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'crypto';
+import http from 'http';
 import express, { type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -11,6 +12,8 @@ import {
   createId,
   slugifyGameId,
   sanitizeUsername,
+  createBackup,
+  logActivity,
   UPLOADS_DIR,
   type StoredUser,
   type StoredGame,
@@ -29,7 +32,23 @@ import {
   verifyCsrfForCookieMutation,
   type AuthedRequest,
   type OAuthProvider,
+  type OAuthPlatform,
 } from './server/auth';
+import { attachWebSocketServer } from './server/ws';
+import {
+  isSafeImageUrl,
+  buildPublicUser,
+  buildCurrentUser,
+  buildGameDto,
+  buildPostDto,
+  createNotification,
+  notifyMentions,
+  extractHashtagsFromText,
+  getBlockedUserIds,
+  getHiddenPostIds,
+  createRateLimiter,
+} from './server/helpers';
+import { registerSocialRoutes } from './server/socialRoutes';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -37,6 +56,10 @@ app.use(express.json({ limit: '30mb' }));
 
 // Initialize DB immediately
 getDb();
+
+// Rate limiters
+const authLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 30, keyPrefix: 'auth' });
+const commentLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 25, keyPrefix: 'comment' });
 
 const ALLOWED_IMAGE_EXT: Record<string, string> = {
   'image/jpeg': '.jpg',
@@ -53,112 +76,6 @@ function detectImageTypeFromBuffer(buf: Buffer): string | null {
   const gifSig = buf.subarray(0, 6).toString('ascii');
   if (gifSig === 'GIF87a' || gifSig === 'GIF89a') return 'image/gif';
   return null;
-}
-
-function isSafeImageUrl(url: string): boolean {
-  if (!url) return true;
-  if (url.startsWith('/uploads/') || url.startsWith('/src/assets/game-icons/')) return true;
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
-  } catch {
-    return false;
-  }
-}
-
-function buildPublicUser(user: StoredUser, viewerId?: string) {
-  const db = getDb();
-  const followersCount = db.follows.filter((f) => f.followingId === user.id).length;
-  const followingCount = db.follows.filter((f) => f.followerId === user.id).length;
-  const postsCount = db.posts.filter((p) => p.authorId === user.id).length;
-  const isFollowing = viewerId ? db.follows.some((f) => f.followerId === viewerId && f.followingId === user.id) : false;
-  return {
-    id: user.id,
-    displayName: user.displayName,
-    username: user.username,
-    bio: user.bio,
-    avatarUrl: user.avatarUrl,
-    provider: user.provider,
-    createdAt: user.createdAt,
-    followersCount,
-    followingCount,
-    postsCount,
-    isFollowing,
-    isPrivateSaves: user.settings.privacy.privateSaves,
-  };
-}
-
-function buildCurrentUser(user: StoredUser) {
-  const db = getDb();
-  const unreadNotificationsCount = db.notifications.filter((n) => n.recipientId === user.id && !n.read).length;
-  return {
-    ...buildPublicUser(user, user.id),
-    email: user.email,
-    settings: user.settings,
-    unreadNotificationsCount,
-  };
-}
-
-function buildGameDto(game: StoredGame) {
-  const db = getDb();
-  const postsCount = db.posts.filter((p) => p.gameId === game.id).length;
-  return {
-    ...game,
-    postsCount,
-  };
-}
-
-function buildPostDto(post: StoredPost, viewerId?: string) {
-  const db = getDb();
-  const author = db.users.find((u) => u.id === post.authorId);
-  const game = db.games.find((g) => g.id === post.gameId);
-  const likesCount = db.likes.filter((l) => l.postId === post.id).length;
-  const savesCount = db.saves.filter((s) => s.postId === post.id).length;
-  const commentsCount = db.comments.filter((c) => c.postId === post.id).length;
-  const likedByMe = viewerId ? db.likes.some((l) => l.postId === post.id && l.userId === viewerId) : false;
-  const savedByMe = viewerId ? db.saves.some((s) => s.postId === post.id && s.userId === viewerId) : false;
-  if (!author || !game) return null;
-  return {
-    ...post,
-    likesCount,
-    savesCount,
-    commentsCount,
-    likedByMe,
-    savedByMe,
-    author: buildPublicUser(author, viewerId),
-    game: buildGameDto(game),
-  };
-}
-
-function createNotification(params: {
-  recipientId: string;
-  actorId: string;
-  type: 'like' | 'save' | 'comment' | 'follow';
-  postId?: string;
-  commentPreview?: string;
-}) {
-  if (params.recipientId === params.actorId) return;
-  const db = getDb();
-  const recipient = db.users.find((u) => u.id === params.recipientId);
-  if (!recipient) return;
-  if (params.type === 'like' && !recipient.settings.notifications.likes) return;
-  if (params.type === 'save' && !recipient.settings.notifications.likes) return;
-  if (params.type === 'comment' && !recipient.settings.notifications.comments) return;
-  if (params.type === 'follow' && !recipient.settings.notifications.follows) return;
-
-  db.notifications.unshift({
-    id: createId('notif'),
-    recipientId: params.recipientId,
-    actorId: params.actorId,
-    type: params.type,
-    postId: params.postId,
-    commentPreview: params.commentPreview?.slice(0, 90),
-    read: false,
-    createdAt: new Date().toISOString(),
-  });
-  if (db.notifications.length > 500) {
-    db.notifications = db.notifications.slice(0, 500);
-  }
 }
 
 // Serve uploaded images safely with path confinement
@@ -178,7 +95,7 @@ app.get('/uploads/:filename', (req: Request, res: Response) => {
   res.sendFile(resolved);
 });
 
-// Upload image endpoint (authenticated)
+// Upload image endpoint (authenticated, up to 20 MB)
 app.post('/api/uploads', requireAuth, (req: AuthedRequest, res: Response) => {
   const dataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl : '';
   const match = dataUrl.match(/^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/);
@@ -210,8 +127,8 @@ app.post('/api/uploads', requireAuth, (req: AuthedRequest, res: Response) => {
 });
 
 // --- Auth & OAuth ---
-app.get('/api/auth/providers', (_req: Request, res: Response) => {
-  res.json(getOAuthProvidersStatus());
+app.get('/api/auth/providers', (req: Request, res: Response) => {
+  res.json(getOAuthProvidersStatus(req));
 });
 
 app.get('/api/auth/oauth/:provider/url', (req: Request, res: Response) => {
@@ -220,12 +137,15 @@ app.get('/api/auth/oauth/:provider/url', (req: Request, res: Response) => {
     res.status(400).json({ error: 'Unsupported OAuth provider' });
     return;
   }
-  const result = buildOAuthAuthUrl(provider, res);
+  const platform: OAuthPlatform = req.query.platform === 'android' ? 'android' : 'web';
+  const result = buildOAuthAuthUrl(provider, req, res, platform);
   if (result.error === 'PROVIDER_NOT_CONFIGURED') {
+    const status = getOAuthProvidersStatus(req);
     res.status(501).json({
       error: 'PROVIDER_NOT_CONFIGURED',
       provider,
-      callbackUrl: getOAuthProvidersStatus().callbackUrl,
+      callbackUrl: status.callbackUrl,
+      androidCallbackUrl: status.androidCallbackUrl,
     });
     return;
   }
@@ -244,7 +164,7 @@ app.get('/api/auth/me', optionalAuth, (req: AuthedRequest, res: Response) => {
   res.json({ user: buildCurrentUser(req.user) });
 });
 
-app.post('/api/auth/register', (req: Request, res: Response) => {
+app.post('/api/auth/register', authLimiter, (req: Request, res: Response) => {
   const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
   const displayName = typeof req.body?.displayName === 'string' ? req.body.displayName.trim() : '';
@@ -285,24 +205,28 @@ app.post('/api/auth/register', (req: Request, res: Response) => {
     username: candidate,
     bio: '',
     avatarUrl: '',
+    role: 'user',
+    verified: false,
+    banned: false,
     createdAt: new Date().toISOString(),
     settings: {
       language: 'ar',
-      theme: 'light',
+      theme: 'system',
       glassIntensity: 'standard',
-      notifications: { likes: true, comments: true, follows: true },
-      privacy: { privateSaves: false, showActivity: true },
+      notifications: { likes: true, comments: true, follows: true, messages: true, mentions: true, replies: true },
+      privacy: { privateSaves: false, showActivity: true, allowMessages: 'everyone' },
     },
   };
   db.users.push(user);
+  logActivity({ actorId: user.id, action: 'user_registered', meta: user.username });
   saveDb(db);
 
-  const token = createSession(user.id);
-  setSessionCookie(res, token);
+  const token = createSession(user.id, req);
+  setSessionCookie(res, token, req);
   res.status(201).json({ user: buildCurrentUser(user), token });
 });
 
-app.post('/api/auth/login', (req: Request, res: Response) => {
+app.post('/api/auth/login', authLimiter, (req: Request, res: Response) => {
   const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
   if (!email || !password) {
@@ -315,17 +239,24 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
     res.status(401).json({ error: 'Invalid email or password.' });
     return;
   }
-  const token = createSession(user.id);
-  setSessionCookie(res, token);
+  if (user.banned) {
+    res.status(403).json({ error: user.banReason ? `Account suspended: ${user.banReason}` : 'Account suspended.' });
+    return;
+  }
+  const token = createSession(user.id, req);
+  setSessionCookie(res, token, req);
   res.json({ user: buildCurrentUser(user), token });
 });
 
 app.post('/api/auth/logout', optionalAuth, (req: AuthedRequest, res: Response) => {
   if (req.authFromCookie && !verifyCsrfForCookieMutation(req, res)) return;
   deleteSession(req.authToken);
-  clearSessionCookie(res);
+  clearSessionCookie(res, req);
   res.json({ ok: true });
 });
+
+// Register social, DM, search, hashtag, collection, verification, session, recovery & admin routes
+registerSocialRoutes(app);
 
 // --- Profile & Settings ---
 app.patch('/api/users/me', requireAuth, (req: AuthedRequest, res: Response) => {
@@ -373,7 +304,9 @@ app.patch('/api/users/me', requireAuth, (req: AuthedRequest, res: Response) => {
     if (typeof s.language === 'string' && allowedLanguages.has(s.language)) {
       user.settings.language = s.language as StoredUser['settings']['language'];
     }
-    if (s.theme === 'light' || s.theme === 'dark') user.settings.theme = s.theme;
+    if (s.theme === 'light' || s.theme === 'dark' || s.theme === 'system') {
+      user.settings.theme = s.theme;
+    }
     if (s.glassIntensity === 'subtle' || s.glassIntensity === 'standard' || s.glassIntensity === 'rich') {
       user.settings.glassIntensity = s.glassIntensity;
     }
@@ -381,10 +314,20 @@ app.patch('/api/users/me', requireAuth, (req: AuthedRequest, res: Response) => {
       if (typeof s.notifications.likes === 'boolean') user.settings.notifications.likes = s.notifications.likes;
       if (typeof s.notifications.comments === 'boolean') user.settings.notifications.comments = s.notifications.comments;
       if (typeof s.notifications.follows === 'boolean') user.settings.notifications.follows = s.notifications.follows;
+      if (typeof s.notifications.messages === 'boolean') user.settings.notifications.messages = s.notifications.messages;
+      if (typeof s.notifications.mentions === 'boolean') user.settings.notifications.mentions = s.notifications.mentions;
+      if (typeof s.notifications.replies === 'boolean') user.settings.notifications.replies = s.notifications.replies;
     }
     if (s.privacy && typeof s.privacy === 'object') {
       if (typeof s.privacy.privateSaves === 'boolean') user.settings.privacy.privateSaves = s.privacy.privateSaves;
       if (typeof s.privacy.showActivity === 'boolean') user.settings.privacy.showActivity = s.privacy.showActivity;
+      if (
+        s.privacy.allowMessages === 'everyone' ||
+        s.privacy.allowMessages === 'following' ||
+        s.privacy.allowMessages === 'none'
+      ) {
+        user.settings.privacy.allowMessages = s.privacy.allowMessages;
+      }
     }
   }
 
@@ -410,6 +353,7 @@ app.post('/api/users/me/password', requireAuth, (req: AuthedRequest, res: Respon
     return;
   }
   user.passwordHash = hashPassword(newPassword);
+  logActivity({ actorId: user.id, action: 'password_changed' });
   saveDb(db);
   res.json({ ok: true });
 });
@@ -430,19 +374,26 @@ app.delete('/api/users/me', requireAuth, (req: AuthedRequest, res: Response) => 
   db.saves = db.saves.filter((s) => s.userId !== userId && !ownedPostIds.has(s.postId));
   db.follows = db.follows.filter((f) => f.followerId !== userId && f.followingId !== userId);
   db.notifications = db.notifications.filter((n) => n.recipientId !== userId && n.actorId !== userId);
+  db.conversations = db.conversations.filter((c) => !c.participantIds.includes(userId));
+  db.messages = db.messages.filter((m) => m.senderId !== userId && m.recipientId !== userId);
+  db.blocks = db.blocks.filter((b) => b.blockerId !== userId && b.blockedId !== userId);
+  db.hiddenPosts = db.hiddenPosts.filter((h) => h.userId !== userId && !ownedPostIds.has(h.postId));
+  db.collections = db.collections.filter((c) => c.ownerId !== userId);
+  db.verificationRequests = db.verificationRequests.filter((v) => v.userId !== userId);
   db.sessions = db.sessions.filter((s) => s.userId !== userId);
   db.users = db.users.filter((u) => u.id !== userId);
   saveDb(db);
 
-  clearSessionCookie(res);
+  clearSessionCookie(res, req);
   res.json({ ok: true });
 });
 
 app.get('/api/users/suggested', optionalAuth, (req: AuthedRequest, res: Response) => {
   const db = getDb();
   const viewerId = req.user?.id;
+  const blocked = getBlockedUserIds(viewerId);
   const users = db.users
-    .filter((u) => u.id !== viewerId)
+    .filter((u) => u.id !== viewerId && !u.banned && !blocked.has(u.id))
     .map((u) => buildPublicUser(u, viewerId))
     .sort((a, b) => b.followersCount * 2 + b.postsCount - (a.followersCount * 2 + a.postsCount))
     .slice(0, 20);
@@ -457,8 +408,9 @@ app.get('/api/users/:id', optionalAuth, (req: AuthedRequest, res: Response) => {
     return;
   }
   const viewerId = req.user?.id;
+  const hidden = getHiddenPostIds(viewerId);
   const posts = db.posts
-    .filter((p) => p.authorId === target.id)
+    .filter((p) => p.authorId === target.id && !hidden.has(p.id))
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     .map((p) => buildPostDto(p, viewerId))
     .filter(Boolean);
@@ -489,11 +441,27 @@ app.get('/api/users/:id', optionalAuth, (req: AuthedRequest, res: Response) => {
       .filter(Boolean);
   }
 
+  const collections = db.collections
+    .filter((c) => c.ownerId === target.id && (viewerId === target.id || !c.isPrivate))
+    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+    .map((c) => {
+      const previewImages = c.postIds
+        .map((pid) => db.posts.find((p) => p.id === pid)?.imageUrl)
+        .filter((x): x is string => Boolean(x))
+        .slice(0, 4);
+      return {
+        ...c,
+        postsCount: c.postIds.filter((pid) => db.posts.some((p) => p.id === pid)).length,
+        previewImages,
+      };
+    });
+
   res.json({
     profile: buildPublicUser(target, viewerId),
     posts,
     savedPosts,
     likedPosts,
+    collections,
   });
 });
 
@@ -505,7 +473,7 @@ app.post('/api/users/:id/follow', requireAuth, (req: AuthedRequest, res: Respons
     return;
   }
   const db = getDb();
-  const target = db.users.find((u) => u.id === targetId);
+  const target = db.users.find((u) => u.id === targetId && !u.banned);
   if (!target) {
     res.status(404).json({ error: 'User not found' });
     return;
@@ -602,13 +570,16 @@ app.post('/api/games', requireAuth, (req: AuthedRequest, res: Response) => {
 app.get('/api/posts', optionalAuth, (req: AuthedRequest, res: Response) => {
   const db = getDb();
   const viewerId = req.user?.id;
+  const blocked = getBlockedUserIds(viewerId);
+  const hidden = getHiddenPostIds(viewerId);
   const gameId = typeof req.query.gameId === 'string' ? req.query.gameId.trim() : '';
+  const tag = typeof req.query.tag === 'string' ? req.query.tag.replace(/^#+/, '').trim().toLowerCase() : '';
   const search = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
   const sort = req.query.sort === 'trending' ? 'trending' : 'latest';
   const authorId = typeof req.query.authorId === 'string' ? req.query.authorId.trim() : '';
   const feed = typeof req.query.feed === 'string' ? req.query.feed.trim() : 'forYou';
 
-  let list = [...db.posts];
+  let list = db.posts.filter((p) => !blocked.has(p.authorId) && !hidden.has(p.id));
   if (feed === 'following') {
     if (!viewerId) {
       res.json({ posts: [] });
@@ -619,6 +590,9 @@ app.get('/api/posts', optionalAuth, (req: AuthedRequest, res: Response) => {
   }
   if (gameId && gameId !== 'all') {
     list = list.filter((p) => p.gameId === gameId);
+  }
+  if (tag) {
+    list = list.filter((p) => p.hashtags.some((h) => h.replace(/^#+/, '').toLowerCase() === tag));
   }
   if (authorId) {
     list = list.filter((p) => p.authorId === authorId);
@@ -667,12 +641,13 @@ app.get('/api/posts/:id', optionalAuth, (req: AuthedRequest, res: Response) => {
   post.viewsCount += 1;
   saveDb(db);
   const viewerId = req.user?.id;
+  const blocked = getBlockedUserIds(viewerId);
   const comments = db.comments
-    .filter((c) => c.postId === post.id)
+    .filter((c) => c.postId === post.id && !blocked.has(c.authorId))
     .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
     .map((c) => {
       const author = db.users.find((u) => u.id === c.authorId);
-      if (!author) return null;
+      if (!author || author.banned) return null;
       return {
         ...c,
         author: buildPublicUser(author, viewerId),
@@ -695,11 +670,17 @@ app.post('/api/posts', requireAuth, (req: AuthedRequest, res: Response) => {
   const rawRatio = Number(req.body?.aspectRatio);
   const aspectRatio = Number.isFinite(rawRatio) ? Math.max(0.55, Math.min(1.85, rawRatio)) : 1.2;
   const rawTags: unknown[] = Array.isArray(req.body?.hashtags) ? req.body.hashtags : [];
-  const hashtags = rawTags
-    .filter((t): t is string => typeof t === 'string')
-    .map((t: string) => t.replace(/^#+/, '').trim().slice(0, 28))
-    .filter(Boolean)
-    .slice(0, 10);
+  const mergedTags = new Set<string>();
+  for (const t of rawTags) {
+    if (typeof t === 'string') {
+      const clean = t.replace(/^#+/, '').trim().slice(0, 28);
+      if (clean) mergedTags.add(clean);
+    }
+  }
+  for (const t of extractHashtagsFromText(`${title} ${description}`)) {
+    mergedTags.add(t);
+  }
+  const hashtags = Array.from(mergedTags).slice(0, 12);
 
   if (!db.games.some((g) => g.id === gameId)) {
     res.status(400).json({ error: 'Please select a valid game section.' });
@@ -729,6 +710,7 @@ app.post('/api/posts', requireAuth, (req: AuthedRequest, res: Response) => {
     updatedAt: nowIso,
   };
   db.posts.unshift(post);
+  notifyMentions({ text: `${title} ${description}`, actorId: req.user!.id, postId: post.id });
   saveDb(db);
 
   res.status(201).json({ post: buildPostDto(post, req.user!.id) });
@@ -771,7 +753,7 @@ app.patch('/api/posts/:id', requireAuth, (req: AuthedRequest, res: Response) => 
       .filter((t): t is string => typeof t === 'string')
       .map((t: string) => t.replace(/^#+/, '').trim().slice(0, 28))
       .filter(Boolean)
-      .slice(0, 10);
+      .slice(0, 12);
   }
   post.updatedAt = new Date().toISOString();
   saveDb(db);
@@ -786,7 +768,8 @@ app.delete('/api/posts/:id', requireAuth, (req: AuthedRequest, res: Response) =>
     return;
   }
   const post = db.posts[idx];
-  if (post.authorId !== req.user!.id) {
+  const isStaff = req.user!.role === 'admin' || req.user!.role === 'moderator';
+  if (post.authorId !== req.user!.id && !isStaff) {
     res.status(403).json({ error: 'Only the author can delete this post.' });
     return;
   }
@@ -795,6 +778,10 @@ app.delete('/api/posts/:id', requireAuth, (req: AuthedRequest, res: Response) =>
   db.likes = db.likes.filter((l) => l.postId !== post.id);
   db.saves = db.saves.filter((s) => s.postId !== post.id);
   db.notifications = db.notifications.filter((n) => n.postId !== post.id);
+  db.hiddenPosts = db.hiddenPosts.filter((h) => h.postId !== post.id);
+  for (const col of db.collections) {
+    col.postIds = col.postIds.filter((pid) => pid !== post.id);
+  }
   saveDb(db);
   res.json({ ok: true });
 });
@@ -848,8 +835,8 @@ app.post('/api/posts/:id/save', requireAuth, (req: AuthedRequest, res: Response)
   });
 });
 
-// Comments
-app.post('/api/posts/:id/comments', requireAuth, (req: AuthedRequest, res: Response) => {
+// Comments (with replies & @mentions)
+app.post('/api/posts/:id/comments', requireAuth, commentLimiter, (req: AuthedRequest, res: Response) => {
   const db = getDb();
   const post = db.posts.find((p) => p.id === req.params.id);
   if (!post) {
@@ -857,25 +844,50 @@ app.post('/api/posts/:id/comments', requireAuth, (req: AuthedRequest, res: Respo
     return;
   }
   const content = typeof req.body?.content === 'string' ? req.body.content.trim().slice(0, 400) : '';
+  const parentId = typeof req.body?.parentId === 'string' ? req.body.parentId.trim() : '';
   if (!content) {
     res.status(400).json({ error: 'Comment cannot be empty.' });
     return;
   }
+  const parentComment = parentId ? db.comments.find((c) => c.id === parentId && c.postId === post.id) : undefined;
   const comment = {
     id: createId('cmt'),
     postId: post.id,
     authorId: req.user!.id,
+    parentId: parentComment?.id,
     content,
     createdAt: new Date().toISOString(),
   };
   db.comments.push(comment);
-  createNotification({
-    recipientId: post.authorId,
+
+  const alreadyNotified = new Set<string>();
+  if (parentComment && parentComment.authorId !== req.user!.id) {
+    createNotification({
+      recipientId: parentComment.authorId,
+      actorId: req.user!.id,
+      type: 'reply',
+      postId: post.id,
+      commentPreview: content,
+    });
+    alreadyNotified.add(parentComment.authorId);
+  }
+  if (!alreadyNotified.has(post.authorId)) {
+    createNotification({
+      recipientId: post.authorId,
+      actorId: req.user!.id,
+      type: 'comment',
+      postId: post.id,
+      commentPreview: content,
+    });
+    alreadyNotified.add(post.authorId);
+  }
+  notifyMentions({
+    text: content,
     actorId: req.user!.id,
-    type: 'comment',
     postId: post.id,
-    commentPreview: content,
+    excludeUserIds: alreadyNotified,
   });
+
   saveDb(db);
   res.status(201).json({
     comment: {
@@ -895,7 +907,8 @@ app.delete('/api/comments/:id', requireAuth, (req: AuthedRequest, res: Response)
   }
   const comment = db.comments[idx];
   const post = db.posts.find((p) => p.id === comment.postId);
-  if (comment.authorId !== req.user!.id && post?.authorId !== req.user!.id) {
+  const isStaff = req.user!.role === 'admin' || req.user!.role === 'moderator';
+  if (comment.authorId !== req.user!.id && post?.authorId !== req.user!.id && !isStaff) {
     res.status(403).json({ error: 'Not allowed to delete this comment.' });
     return;
   }
@@ -911,7 +924,7 @@ app.get('/api/notifications', requireAuth, (req: AuthedRequest, res: Response) =
   const items = db.notifications
     .filter((n) => n.recipientId === userId)
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-    .slice(0, 80)
+    .slice(0, 100)
     .map((n) => {
       const actor = db.users.find((u) => u.id === n.actorId);
       if (!actor) return null;
@@ -977,7 +990,20 @@ async function startServer() {
     });
   }
 
-  app.listen(port, '0.0.0.0', () => {
+  const server = http.createServer(app);
+  attachWebSocketServer(server);
+
+  // Schedule periodic JSON database backup every 6 hours
+  const backupInterval = setInterval(() => {
+    try {
+      createBackup('scheduled');
+    } catch (err) {
+      console.error('Scheduled backup failed:', err);
+    }
+  }, 6 * 60 * 60 * 1000);
+  if (typeof backupInterval.unref === 'function') backupInterval.unref();
+
+  server.listen(port, '0.0.0.0', () => {
     console.log(`RIM AZUMI server listening on http://localhost:${port}`);
   });
 }

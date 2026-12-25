@@ -1,29 +1,52 @@
 import crypto from 'crypto';
 import type { Request, Response, NextFunction } from 'express';
-import { getDb, saveDb, hashToken, createId, sanitizeUsername, type StoredUser } from './db';
+import {
+  getDb,
+  saveDb,
+  hashToken,
+  createId,
+  sanitizeUsername,
+  verifyPassword,
+  type StoredUser,
+  type UserRole,
+} from './db';
 
 export const SESSION_COOKIE_NAME = 'rim_azumi_session';
 export const OAUTH_NONCE_COOKIE_NAME = 'rim_azumi_oauth_nonce';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+const OAUTH_HANDOFF_TTL_MS = 60 * 1000;
 
 export type OAuthProvider = 'google' | 'facebook' | 'x';
+export type OAuthPlatform = 'web' | 'android';
 
 interface PendingOAuthState {
   provider: OAuthProvider;
+  platform: OAuthPlatform;
   nonceHash: string;
   codeVerifier?: string;
+  redirectBase: string;
+  expiresAt: number;
+}
+
+interface PendingOAuthHandoff {
+  userId: string;
+  provider: OAuthProvider;
   expiresAt: number;
 }
 
 const globalForOAuth = globalThis as typeof globalThis & {
   __rimAzumiOAuthStates?: Map<string, PendingOAuthState>;
+  __rimAzumiOAuthHandoffs?: Map<string, PendingOAuthHandoff>;
 };
 
 const oauthStates = globalForOAuth.__rimAzumiOAuthStates ?? new Map<string, PendingOAuthState>();
 globalForOAuth.__rimAzumiOAuthStates = oauthStates;
 
-function pruneOAuthStates() {
+const oauthHandoffs = globalForOAuth.__rimAzumiOAuthHandoffs ?? new Map<string, PendingOAuthHandoff>();
+globalForOAuth.__rimAzumiOAuthHandoffs = oauthHandoffs;
+
+function pruneOAuthMaps() {
   const now = Date.now();
   for (const [k, v] of oauthStates.entries()) {
     if (v.expiresAt < now) oauthStates.delete(k);
@@ -32,11 +55,28 @@ function pruneOAuthStates() {
     const oldestKey = oauthStates.keys().next().value;
     if (oldestKey) oauthStates.delete(oldestKey);
   }
+  for (const [k, v] of oauthHandoffs.entries()) {
+    if (v.expiresAt < now) oauthHandoffs.delete(k);
+  }
+  if (oauthHandoffs.size > 200) {
+    const oldestKey = oauthHandoffs.keys().next().value;
+    if (oldestKey) oauthHandoffs.delete(oldestKey);
+  }
 }
 
-export function getAppUrl(): string {
+export function getAppUrl(req?: Request): string {
   const raw = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
   if (raw && raw !== 'MY_APP_URL') return raw;
+  if (req) {
+    const fwdProto = ((req.headers['x-forwarded-proto'] as string) || '').split(',')[0].trim();
+    const fwdHost = ((req.headers['x-forwarded-host'] as string) || req.headers.host || '').split(',')[0].trim();
+    if (fwdHost && !fwdHost.startsWith('localhost') && !fwdHost.startsWith('127.0.0.1')) {
+      return `${fwdProto || 'https'}://${fwdHost}`;
+    }
+    if (fwdHost) {
+      return `${fwdProto || 'http'}://${fwdHost}`;
+    }
+  }
   return 'http://localhost:3000';
 }
 
@@ -58,8 +98,8 @@ export function parseCookies(cookieHeader: string | undefined): Record<string, s
   return out;
 }
 
-export function setSessionCookie(res: Response, token: string): void {
-  const secure = isHttpsOrigin(getAppUrl());
+export function setSessionCookie(res: Response, token: string, req?: Request): void {
+  const secure = isHttpsOrigin(getAppUrl(req));
   res.cookie(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
     secure,
@@ -69,8 +109,8 @@ export function setSessionCookie(res: Response, token: string): void {
   });
 }
 
-export function clearSessionCookie(res: Response): void {
-  const secure = isHttpsOrigin(getAppUrl());
+export function clearSessionCookie(res: Response, req?: Request): void {
+  const secure = isHttpsOrigin(getAppUrl(req));
   res.clearCookie(SESSION_COOKIE_NAME, {
     httpOnly: true,
     secure,
@@ -79,16 +119,37 @@ export function clearSessionCookie(res: Response): void {
   });
 }
 
-export function createSession(userId: string): string {
+export function describeDeviceFromUserAgent(uaRaw: string): string {
+  const ua = uaRaw || '';
+  if (/RIMAzumiAndroid|wv\)/i.test(ua)) return 'RIM AZUMI Android App';
+  if (/Android/i.test(ua)) {
+    const m = ua.match(/Android\s+([\d.]+)/i);
+    return `Android ${m ? m[1] : ''} Browser`.trim();
+  }
+  if (/iPhone|iPad|iPod/i.test(ua)) return 'iOS Safari / Web';
+  if (/Windows/i.test(ua)) return 'Windows Browser';
+  if (/Macintosh|Mac OS/i.test(ua)) return 'macOS Browser';
+  if (/Linux/i.test(ua)) return 'Linux Browser';
+  return 'Web / Mobile Browser';
+}
+
+export function createSession(userId: string, req?: Request, customDeviceName?: string): string {
   const db = getDb();
   const rawToken = crypto.randomBytes(32).toString('base64url');
   const tokenHash = hashToken(rawToken);
   const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const userAgent = typeof req?.headers['user-agent'] === 'string' ? req.headers['user-agent'].slice(0, 220) : '';
+  const deviceName = customDeviceName?.slice(0, 80) || describeDeviceFromUserAgent(userAgent);
   db.sessions = db.sessions.filter((s) => s.expiresAt > now);
   db.sessions.push({
+    id: createId('ses'),
     tokenHash,
     userId,
-    createdAt: new Date(now).toISOString(),
+    deviceName,
+    userAgent,
+    createdAt: nowIso,
+    lastActiveAt: nowIso,
     expiresAt: now + SESSION_TTL_MS,
   });
   saveDb(db);
@@ -104,6 +165,48 @@ export function deleteSession(rawToken: string | undefined): void {
   if (db.sessions.length !== prevLen) saveDb(db);
 }
 
+export function listUserSessions(userId: string, currentToken?: string) {
+  const db = getDb();
+  const now = Date.now();
+  const currentHash = currentToken ? hashToken(currentToken) : '';
+  return db.sessions
+    .filter((s) => s.userId === userId && s.expiresAt > now)
+    .sort((a, b) => new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime())
+    .map((s) => ({
+      id: s.id,
+      deviceName: s.deviceName,
+      userAgent: s.userAgent,
+      createdAt: s.createdAt,
+      lastActiveAt: s.lastActiveAt,
+      isCurrent: Boolean(currentHash && s.tokenHash === currentHash),
+    }));
+}
+
+export function revokeSessionById(userId: string, sessionId: string): boolean {
+  const db = getDb();
+  const prevLen = db.sessions.length;
+  db.sessions = db.sessions.filter((s) => !(s.userId === userId && s.id === sessionId));
+  if (db.sessions.length !== prevLen) {
+    saveDb(db);
+    return true;
+  }
+  return false;
+}
+
+export function revokeAllUserSessions(userId: string, exceptToken?: string): number {
+  const db = getDb();
+  const keepHash = exceptToken ? hashToken(exceptToken) : '';
+  const prevLen = db.sessions.length;
+  db.sessions = db.sessions.filter((s) => {
+    if (s.userId !== userId) return true;
+    if (keepHash && s.tokenHash === keepHash) return true;
+    return false;
+  });
+  const removed = prevLen - db.sessions.length;
+  if (removed > 0) saveDb(db);
+  return removed;
+}
+
 export function extractTokenFromRequest(req: Request): { token?: string; fromCookie: boolean } {
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
@@ -116,6 +219,18 @@ export function extractTokenFromRequest(req: Request): { token?: string; fromCoo
   return { fromCookie: false };
 }
 
+export function getUserByToken(token: string | undefined): StoredUser | null {
+  if (!token) return null;
+  const db = getDb();
+  const tokenHash = hashToken(token);
+  const now = Date.now();
+  const session = db.sessions.find((s) => s.tokenHash === tokenHash && s.expiresAt > now);
+  if (!session) return null;
+  const user = db.users.find((u) => u.id === session.userId) ?? null;
+  if (!user || user.banned) return null;
+  return user;
+}
+
 export function getAuthenticatedUser(req: Request): { user: StoredUser | null; fromCookie: boolean; token?: string } {
   const { token, fromCookie } = extractTokenFromRequest(req);
   if (!token) return { user: null, fromCookie: false };
@@ -125,6 +240,12 @@ export function getAuthenticatedUser(req: Request): { user: StoredUser | null; f
   const session = db.sessions.find((s) => s.tokenHash === tokenHash && s.expiresAt > now);
   if (!session) return { user: null, fromCookie };
   const user = db.users.find((u) => u.id === session.userId) ?? null;
+  if (!user || user.banned) return { user: null, fromCookie };
+  // Update lastActiveAt lazily (at most every 5 minutes to avoid excessive disk writes)
+  if (now - new Date(session.lastActiveAt).getTime() > 5 * 60 * 1000) {
+    session.lastActiveAt = new Date(now).toISOString();
+    saveDb(db);
+  }
   return { user, fromCookie, token };
 }
 
@@ -140,7 +261,7 @@ export function verifyCsrfForCookieMutation(req: Request, res: Response): boolea
   const customHeader = req.headers['x-requested-with'];
   if (customHeader === 'rim-azumi') return true;
   const origin = req.headers.origin;
-  const appUrl = getAppUrl();
+  const appUrl = getAppUrl(req);
   if (origin) {
     try {
       const originHost = new URL(origin).origin;
@@ -172,6 +293,18 @@ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunctio
   next();
 }
 
+export function requireRole(allowedRoles: UserRole[]) {
+  return (req: AuthedRequest, res: Response, next: NextFunction): void => {
+    requireAuth(req, res, () => {
+      if (!req.user || !allowedRoles.includes(req.user.role)) {
+        res.status(403).json({ error: 'Forbidden: insufficient permissions.' });
+        return;
+      }
+      next();
+    });
+  };
+}
+
 export function optionalAuth(req: AuthedRequest, _res: Response, next: NextFunction): void {
   const { user, fromCookie, token } = getAuthenticatedUser(req);
   if (user) {
@@ -180,6 +313,26 @@ export function optionalAuth(req: AuthedRequest, _res: Response, next: NextFunct
     req.authToken = token;
   }
   next();
+}
+
+export function isAdminEnvConfigured(): boolean {
+  const pwd = (process.env.ADMIN_PASSWORD || '').trim();
+  return pwd.length > 0;
+}
+
+export function verifyAdminPasscode(passcode: string): boolean {
+  const envPwd = (process.env.ADMIN_PASSWORD || '').trim();
+  if (envPwd) {
+    const a = Buffer.from(passcode, 'utf-8');
+    const b = Buffer.from(envPwd, 'utf-8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+  const db = getDb();
+  if (db.adminMeta.setupClaimed && db.adminMeta.passwordHash) {
+    return verifyPassword(passcode, db.adminMeta.passwordHash);
+  }
+  return false;
 }
 
 export function getOAuthConfig(provider: OAuthProvider) {
@@ -201,7 +354,7 @@ export function getOAuthConfig(provider: OAuthProvider) {
   };
 }
 
-export function getOAuthProvidersStatus() {
+export function getOAuthProvidersStatus(req?: Request) {
   const g = getOAuthConfig('google');
   const f = getOAuthConfig('facebook');
   const x = getOAuthConfig('x');
@@ -209,7 +362,8 @@ export function getOAuthProvidersStatus() {
     google: Boolean(g.clientId && g.clientSecret),
     facebook: Boolean(f.clientId && f.clientSecret),
     x: Boolean(x.clientId && x.clientSecret),
-    callbackUrl: `${getAppUrl()}/auth/callback`,
+    callbackUrl: `${getAppUrl(req)}/auth/callback`,
+    androidCallbackUrl: 'rimazumi://oauth-callback',
   };
 }
 
@@ -221,31 +375,41 @@ function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value).digest('hex');
 }
 
-export function buildOAuthAuthUrl(provider: OAuthProvider, res: Response): { url?: string; error?: string } {
+export function buildOAuthAuthUrl(
+  provider: OAuthProvider,
+  req: Request,
+  res: Response,
+  platform: OAuthPlatform = 'web'
+): { url?: string; error?: string } {
   const cfg = getOAuthConfig(provider);
   if (!cfg.clientId || !cfg.clientSecret) {
     return { error: 'PROVIDER_NOT_CONFIGURED' };
   }
 
-  pruneOAuthStates();
+  pruneOAuthMaps();
   const state = crypto.randomBytes(24).toString('base64url');
   const nonce = crypto.randomBytes(24).toString('base64url');
-  const redirectUri = `${getAppUrl()}/auth/callback`;
+  const redirectBase = getAppUrl(req);
+  const redirectUri = `${redirectBase}/auth/callback`;
 
   const entry: PendingOAuthState = {
     provider,
+    platform,
     nonceHash: sha256Hex(nonce),
+    redirectBase,
     expiresAt: Date.now() + OAUTH_STATE_TTL_MS,
   };
 
-  const secure = isHttpsOrigin(getAppUrl());
-  res.cookie(OAUTH_NONCE_COOKIE_NAME, nonce, {
-    httpOnly: true,
-    secure,
-    sameSite: secure ? 'none' : 'lax',
-    path: '/auth/callback',
-    maxAge: OAUTH_STATE_TTL_MS,
-  });
+  if (platform === 'web') {
+    const secure = isHttpsOrigin(redirectBase);
+    res.cookie(OAUTH_NONCE_COOKIE_NAME, nonce, {
+      httpOnly: true,
+      secure,
+      sameSite: secure ? 'none' : 'lax',
+      path: '/auth/callback',
+      maxAge: OAUTH_STATE_TTL_MS,
+    });
+  }
 
   if (provider === 'google') {
     const codeVerifier = crypto.randomBytes(32).toString('base64url');
@@ -300,6 +464,30 @@ function timingSafeHexEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+function createAndroidHandoffCode(userId: string, provider: OAuthProvider): string {
+  pruneOAuthMaps();
+  const code = crypto.randomBytes(24).toString('base64url');
+  oauthHandoffs.set(sha256Hex(code), {
+    userId,
+    provider,
+    expiresAt: Date.now() + OAUTH_HANDOFF_TTL_MS,
+  });
+  return code;
+}
+
+export function consumeAndroidHandoffCode(code: string): { user: StoredUser; provider: OAuthProvider } | null {
+  if (!code || code.length < 16) return null;
+  pruneOAuthMaps();
+  const key = sha256Hex(code);
+  const entry = oauthHandoffs.get(key);
+  oauthHandoffs.delete(key);
+  if (!entry || entry.expiresAt < Date.now()) return null;
+  const db = getDb();
+  const user = db.users.find((u) => u.id === entry.userId);
+  if (!user || user.banned) return null;
+  return { user, provider: entry.provider };
+}
+
 function findOrCreateOAuthUser(profile: {
   provider: OAuthProvider;
   subject: string;
@@ -337,13 +525,16 @@ function findOrCreateOAuthUser(profile: {
     username: candidate,
     bio: '',
     avatarUrl: profile.avatarUrl || '',
+    role: 'user',
+    verified: false,
+    banned: false,
     createdAt: new Date().toISOString(),
     settings: {
       language: 'ar',
-      theme: 'light',
+      theme: 'system',
       glassIntensity: 'standard',
-      notifications: { likes: true, comments: true, follows: true },
-      privacy: { privateSaves: false, showActivity: true },
+      notifications: { likes: true, comments: true, follows: true, messages: true, mentions: true, replies: true },
+      privacy: { privateSaves: false, showActivity: true, allowMessages: 'everyone' },
     },
   };
   db.users.push(user);
@@ -352,31 +543,74 @@ function findOrCreateOAuthUser(profile: {
 }
 
 export async function handleOAuthCallback(req: Request, res: Response): Promise<void> {
-  const sendPopupHtml = (ok: boolean, message: string, statusCode = 200) => {
+  const state = typeof req.query.state === 'string' ? req.query.state : '';
+  const code = typeof req.query.code === 'string' ? req.query.code : '';
+  const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
+
+  const pending = state ? oauthStates.get(state) : undefined;
+  const isAndroid = pending?.platform === 'android';
+
+  const sendResponse = (
+    ok: boolean,
+    message: string,
+    statusCode = 200,
+    androidDeepLink?: string
+  ) => {
+    if (isAndroid && androidDeepLink) {
+      res.status(200).type('html').send(`<!doctype html>
+<html dir="rtl" lang="ar">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>RIM AZUMI</title>
+    <meta http-equiv="refresh" content="0;url=${androidDeepLink.replace(/"/g, '&quot;')}" />
+  </head>
+  <body style="font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;background:linear-gradient(135deg,#efe9ff 0%,#fde8f4 100%);color:#1c1630;">
+    <div style="max-width:340px;width:100%;padding:28px 22px;border-radius:28px;background:rgba(255,255,255,0.82);backdrop-filter:blur(20px);box-shadow:0 20px 50px rgba(99,70,180,0.18);">
+      <h2 style="margin:0 0 10px;font-size:20px;">${ok ? 'تم تسجيل الدخول بنجاح' : 'تعذّر إكمال تسجيل الدخول'}</h2>
+      <p style="margin:0 0 20px;font-size:14px;color:#5c527a;">${ok ? 'جارٍ إعادتك إلى تطبيق RIM AZUMI...' : 'اضغط للعودة إلى التطبيق والمحاولة مجدداً.'}</p>
+      <a href="${androidDeepLink.replace(/"/g, '&quot;')}" style="display:inline-block;padding:12px 26px;border-radius:999px;background:linear-gradient(90deg,#f04fa6,#9461fb);color:#fff;font-weight:700;text-decoration:none;">العودة إلى RIM AZUMI</a>
+    </div>
+    <script>
+      window.location.href = ${JSON.stringify(androidDeepLink)};
+    </script>
+  </body>
+</html>`);
+      return;
+    }
+
     const safeMsg = JSON.stringify(message);
     const type = ok ? 'OAUTH_AUTH_SUCCESS' : 'OAUTH_AUTH_ERROR';
+    const fallbackUrl = ok ? '/?oauth=ok' : `/?oauth_error=${encodeURIComponent(message)}`;
     res.status(statusCode).type('html').send(`<!doctype html>
-<html>
-  <head><meta charset="utf-8" /><title>RIM AZUMI Auth</title></head>
-  <body style="font-family:-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f5f8ff;color:#111827;">
-    <p>${ok ? 'تم تسجيل الدخول بنجاح. سيتم إغلاق هذه النافذة تلقائياً.' : 'تعذّر إكمال تسجيل الدخول. يمكنك إغلاق هذه النافذة.'}</p>
+<html dir="rtl" lang="ar">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>RIM AZUMI Auth</title>
+  </head>
+  <body style="font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;background:linear-gradient(135deg,#efe9ff 0%,#fde8f4 100%);color:#1c1630;">
+    <div style="max-width:360px;width:100%;padding:28px 22px;border-radius:28px;background:rgba(255,255,255,0.86);box-shadow:0 20px 50px rgba(99,70,180,0.18);">
+      <h2 style="margin:0 0 10px;font-size:20px;">${ok ? 'تم تسجيل الدخول بنجاح' : 'تعذّر إكمال تسجيل الدخول'}</h2>
+      <p style="margin:0 0 18px;font-size:14px;color:#5c527a;">${ok ? 'سيتم إغلاق هذه النافذة تلقائياً والعودة إلى التطبيق.' : 'يمكنك إغلاق هذه النافذة أو العودة إلى التطبيق.'}</p>
+      <a href="${fallbackUrl}" style="display:inline-block;padding:11px 24px;border-radius:999px;background:linear-gradient(90deg,#f04fa6,#9461fb);color:#fff;font-weight:700;text-decoration:none;">العودة للتطبيق</a>
+    </div>
     <script>
-      if (window.opener) {
-        window.opener.postMessage({ type: '${type}', message: ${safeMsg} }, window.location.origin);
-        window.close();
+      if (window.opener && !window.opener.closed) {
+        try {
+          window.opener.postMessage({ type: '${type}', message: ${safeMsg} }, window.location.origin);
+        } catch (e) {}
+        setTimeout(function () { window.close(); }, 350);
       } else {
-        window.location.href = '/';
+        setTimeout(function () { window.location.href = ${JSON.stringify(fallbackUrl)}; }, 900);
       }
     </script>
   </body>
 </html>`);
   };
 
-  const state = typeof req.query.state === 'string' ? req.query.state : '';
-  const code = typeof req.query.code === 'string' ? req.query.code : '';
-  const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
-
-  const secure = isHttpsOrigin(getAppUrl());
+  const redirectBase = pending?.redirectBase || getAppUrl(req);
+  const secure = isHttpsOrigin(redirectBase);
   const cookies = parseCookies(req.headers.cookie);
   const nonceCookie = cookies[OAUTH_NONCE_COOKIE_NAME] || '';
   res.clearCookie(OAUTH_NONCE_COOKIE_NAME, {
@@ -386,30 +620,54 @@ export async function handleOAuthCallback(req: Request, res: Response): Promise<
     path: '/auth/callback',
   });
 
+  if (state) oauthStates.delete(state);
+
   if (oauthError) {
-    sendPopupHtml(false, oauthError, 400);
+    const cleanErr = oauthError.slice(0, 80);
+    sendResponse(
+      false,
+      cleanErr,
+      400,
+      isAndroid ? `rimazumi://oauth-callback?error=${encodeURIComponent(cleanErr)}` : undefined
+    );
     return;
   }
   if (!state || !code) {
-    sendPopupHtml(false, 'Missing OAuth code or state', 400);
+    sendResponse(
+      false,
+      'Missing OAuth code or state',
+      400,
+      isAndroid ? 'rimazumi://oauth-callback?error=missing_code_or_state' : undefined
+    );
     return;
   }
 
-  const pending = oauthStates.get(state);
-  oauthStates.delete(state);
   if (!pending || pending.expiresAt < Date.now()) {
-    sendPopupHtml(false, 'OAuth session expired. Please try again.', 400);
+    sendResponse(
+      false,
+      'OAuth session expired. Please try again.',
+      400,
+      'rimazumi://oauth-callback?error=session_expired'
+    );
     return;
   }
-  if (!nonceCookie || !timingSafeHexEqual(sha256Hex(nonceCookie), pending.nonceHash)) {
-    sendPopupHtml(false, 'Invalid CSRF nonce.', 403);
-    return;
+
+  if (!isAndroid) {
+    if (!nonceCookie || !timingSafeHexEqual(sha256Hex(nonceCookie), pending.nonceHash)) {
+      sendResponse(false, 'Invalid CSRF nonce.', 403);
+      return;
+    }
   }
 
   const cfg = getOAuthConfig(pending.provider);
-  const redirectUri = `${getAppUrl()}/auth/callback`;
+  const redirectUri = `${redirectBase}/auth/callback`;
   if (!cfg.clientId || !cfg.clientSecret) {
-    sendPopupHtml(false, 'OAuth provider is not configured on the server.', 400);
+    sendResponse(
+      false,
+      'OAuth provider is not configured on the server.',
+      400,
+      isAndroid ? 'rimazumi://oauth-callback?error=provider_not_configured' : undefined
+    );
     return;
   }
 
@@ -430,7 +688,12 @@ export async function handleOAuthCallback(req: Request, res: Response): Promise<
       });
       const tokenJson = (await tokenRes.json()) as { access_token?: string };
       if (!tokenRes.ok || !tokenJson.access_token) {
-        sendPopupHtml(false, 'Google token exchange failed.', 400);
+        sendResponse(
+          false,
+          'Google token exchange failed.',
+          400,
+          isAndroid ? 'rimazumi://oauth-callback?error=token_exchange_failed' : undefined
+        );
         return;
       }
       const profileRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
@@ -438,7 +701,12 @@ export async function handleOAuthCallback(req: Request, res: Response): Promise<
       });
       const profile = (await profileRes.json()) as { sub?: string; email?: string; name?: string; picture?: string };
       if (!profileRes.ok || !profile.sub) {
-        sendPopupHtml(false, 'Google profile lookup failed.', 400);
+        sendResponse(
+          false,
+          'Google profile lookup failed.',
+          400,
+          isAndroid ? 'rimazumi://oauth-callback?error=profile_failed' : undefined
+        );
         return;
       }
       user = findOrCreateOAuthUser({
@@ -458,7 +726,12 @@ export async function handleOAuthCallback(req: Request, res: Response): Promise<
       const tokenRes = await fetch(`https://graph.facebook.com/v19.0/oauth/access_token?${params.toString()}`);
       const tokenJson = (await tokenRes.json()) as { access_token?: string };
       if (!tokenRes.ok || !tokenJson.access_token) {
-        sendPopupHtml(false, 'Facebook token exchange failed.', 400);
+        sendResponse(
+          false,
+          'Facebook token exchange failed.',
+          400,
+          isAndroid ? 'rimazumi://oauth-callback?error=token_exchange_failed' : undefined
+        );
         return;
       }
       const profileParams = new URLSearchParams({
@@ -473,7 +746,12 @@ export async function handleOAuthCallback(req: Request, res: Response): Promise<
         picture?: { data?: { url?: string } };
       };
       if (!profileRes.ok || !profile.id) {
-        sendPopupHtml(false, 'Facebook profile lookup failed.', 400);
+        sendResponse(
+          false,
+          'Facebook profile lookup failed.',
+          400,
+          isAndroid ? 'rimazumi://oauth-callback?error=profile_failed' : undefined
+        );
         return;
       }
       user = findOrCreateOAuthUser({
@@ -500,7 +778,12 @@ export async function handleOAuthCallback(req: Request, res: Response): Promise<
       });
       const tokenJson = (await tokenRes.json()) as { access_token?: string };
       if (!tokenRes.ok || !tokenJson.access_token) {
-        sendPopupHtml(false, 'X token exchange failed.', 400);
+        sendResponse(
+          false,
+          'X token exchange failed.',
+          400,
+          isAndroid ? 'rimazumi://oauth-callback?error=token_exchange_failed' : undefined
+        );
         return;
       }
       const profileRes = await fetch('https://api.twitter.com/2/users/me?user.fields=profile_image_url,name,username', {
@@ -510,7 +793,12 @@ export async function handleOAuthCallback(req: Request, res: Response): Promise<
         data?: { id: string; name?: string; username?: string; profile_image_url?: string };
       };
       if (!profileRes.ok || !profileBody.data?.id) {
-        sendPopupHtml(false, 'X profile lookup failed.', 400);
+        sendResponse(
+          false,
+          'X profile lookup failed.',
+          400,
+          isAndroid ? 'rimazumi://oauth-callback?error=profile_failed' : undefined
+        );
         return;
       }
       user = findOrCreateOAuthUser({
@@ -522,11 +810,37 @@ export async function handleOAuthCallback(req: Request, res: Response): Promise<
       });
     }
 
-    const sessionToken = createSession(user.id);
-    setSessionCookie(res, sessionToken);
-    sendPopupHtml(true, 'OK', 200);
+    if (user.banned) {
+      sendResponse(
+        false,
+        'Account suspended.',
+        403,
+        isAndroid ? 'rimazumi://oauth-callback?error=account_suspended' : undefined
+      );
+      return;
+    }
+
+    if (isAndroid) {
+      const handoffCode = createAndroidHandoffCode(user.id, pending.provider);
+      sendResponse(
+        true,
+        'OK',
+        200,
+        `rimazumi://oauth-callback?code=${encodeURIComponent(handoffCode)}&provider=${encodeURIComponent(pending.provider)}`
+      );
+      return;
+    }
+
+    const sessionToken = createSession(user.id, req);
+    setSessionCookie(res, sessionToken, req);
+    sendResponse(true, 'OK', 200);
   } catch (err) {
     console.error('OAuth callback error:', err);
-    sendPopupHtml(false, 'Unexpected OAuth error.', 500);
+    sendResponse(
+      false,
+      'Unexpected OAuth error.',
+      500,
+      isAndroid ? 'rimazumi://oauth-callback?error=unexpected_error' : undefined
+    );
   }
 }

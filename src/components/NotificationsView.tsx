@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Bell, Heart, Bookmark, MessageCircle, UserPlus, CheckCheck } from 'lucide-react';
+import { Bell, Heart, Bookmark, MessageCircle, UserPlus, CheckCheck, AtSign, Reply, Mail, BadgeCheck } from 'lucide-react';
 import { formatRelativeTime, getTranslations } from '../i18n';
 import type { Language, NotificationItem } from '../types';
 import { Avatar } from './Avatar';
@@ -13,6 +13,7 @@ interface NotificationsViewProps {
   onMarkAllRead: () => void;
   onOpenPost: (postId: string) => void;
   onOpenUser: (userId: string) => void;
+  onOpenConversation?: (conversationId: string, actorId: string) => void;
 }
 
 export function NotificationsView({
@@ -24,6 +25,7 @@ export function NotificationsView({
   onMarkAllRead,
   onOpenPost,
   onOpenUser,
+  onOpenConversation,
 }: NotificationsViewProps) {
   const t = getTranslations(lang);
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
@@ -50,10 +52,16 @@ export function NotificationsView({
   const visible = filter === 'unread' ? items.filter((n) => !n.read) : items;
   const unreadCount = items.filter((n) => !n.read).length;
 
+  const isAr = lang === 'ar';
+
   const getIcon = (type: NotificationItem['type']) => {
     if (type === 'like') return <Heart className="h-3.5 w-3.5 text-[#f04fa6] fill-current" />;
     if (type === 'save') return <Bookmark className="h-3.5 w-3.5 text-[#8b5cf6] fill-current" />;
     if (type === 'comment') return <MessageCircle className="h-3.5 w-3.5 text-[#6366f1]" />;
+    if (type === 'reply') return <Reply className="h-3.5 w-3.5 text-[#8b5cf6]" />;
+    if (type === 'message') return <Mail className="h-3.5 w-3.5 text-[#f04fa6]" />;
+    if (type === 'mention') return <AtSign className="h-3.5 w-3.5 text-[#0ea5e9]" />;
+    if (type === 'verification') return <BadgeCheck className="h-3.5 w-3.5 text-[#f04fa6] fill-pink-100" />;
     return <UserPlus className="h-3.5 w-3.5 text-[#0ea5e9]" />;
   };
 
@@ -61,6 +69,10 @@ export function NotificationsView({
     if (type === 'like') return t.notifLiked;
     if (type === 'save') return t.notifSaved;
     if (type === 'comment') return t.notifCommented;
+    if (type === 'reply') return isAr ? 'ردّ على تعليقك' : 'replied to your comment';
+    if (type === 'message') return isAr ? 'أرسل لك رسالة خاصة' : 'sent you a direct message';
+    if (type === 'mention') return isAr ? 'أشار إلى حسابك' : 'mentioned you';
+    if (type === 'verification') return isAr ? 'تم تحديث حالة توثيق حسابك' : 'updated your account verification status';
     return t.notifFollowed;
   };
 
@@ -116,8 +128,13 @@ export function NotificationsView({
               type="button"
               onClick={() => {
                 if (!notif.read) onMarkRead(notif.id);
-                if (notif.postId) onOpenPost(notif.postId);
-                else onOpenUser(notif.actor.id);
+                if (notif.type === 'message' && onOpenConversation) {
+                  onOpenConversation(notif.conversationId || '', notif.actor.id);
+                } else if (notif.postId) {
+                  onOpenPost(notif.postId);
+                } else {
+                  onOpenUser(notif.actor.id);
+                }
               }}
               className={`flex w-full items-center gap-3.5 px-4 py-3.5 text-start transition-colors hover:bg-white/50 dark:hover:bg-white/5 ${
                 !notif.read ? 'bg-[#fce7f3]/45 dark:bg-pink-500/10' : ''

@@ -16,6 +16,12 @@ import {
   Info,
   HelpCircle,
   Image as ImageIcon,
+  BadgeCheck,
+  Ban,
+  Laptop,
+  LogOut,
+  Monitor,
+  ShieldAlert,
 } from 'lucide-react';
 import { api } from '../api';
 import { getTranslations } from '../i18n';
@@ -26,7 +32,16 @@ import {
   requestMediaPermissionsNatively,
   requestNotificationPermissionNatively,
 } from '../utils/platform';
-import { SUPPORTED_LANGUAGES, type CurrentUser, type GlassIntensity, type Language, type ThemeMode } from '../types';
+import {
+  SUPPORTED_LANGUAGES,
+  type CurrentUser,
+  type GlassIntensity,
+  type Language,
+  type PublicUser,
+  type SessionInfo,
+  type ThemeMode,
+  type VerificationRequestItem,
+} from '../types';
 import { Avatar } from './Avatar';
 
 interface SettingsModalProps {
@@ -42,6 +57,7 @@ interface SettingsModalProps {
   onUserUpdated: (user: CurrentUser) => void;
   onSignedOut: () => void;
   onReplayIntro: () => void;
+  onOpenAdmin?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -89,13 +105,17 @@ export function SettingsModal({
   onUserUpdated,
   onSignedOut,
   onReplayIntro,
+  onOpenAdmin,
   onNotify,
 }: SettingsModalProps) {
+  const isAr = lang === 'ar';
   const t = getTranslations(lang);
   const ChevronIcon = lang === 'ar' ? ChevronLeft : ChevronRight;
   const avatarFileRef = useRef<HTMLInputElement | null>(null);
 
-  const [expanded, setExpanded] = useState<'none' | 'account' | 'privacy' | 'notifications'>('none');
+  const [expanded, setExpanded] = useState<
+    'none' | 'account' | 'privacy' | 'notifications' | 'sessions' | 'blocks' | 'verification'
+  >('none');
   const [displayName, setDisplayName] = useState('');
   const [username, setUsername] = useState('');
   const [bio, setBio] = useState('');
@@ -107,6 +127,16 @@ export function SettingsModal({
   const [newPassword, setNewPassword] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState('');
+
+  const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [blockedUsers, setBlockedUsers] = useState<PublicUser[]>([]);
+  const [verificationState, setVerificationState] = useState<{
+    verified: boolean;
+    request: VerificationRequestItem | null;
+  } | null>(null);
+  const [verifyReason, setVerifyReason] = useState('');
+  const [verifyProofUrl, setVerifyProofUrl] = useState('');
+  const [submittingVerify, setSubmittingVerify] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -121,6 +151,17 @@ export function SettingsModal({
       setAvatarUrl(currentUser.avatarUrl);
     }
   }, [open, currentUser]);
+
+  useEffect(() => {
+    if (!open || !currentUser) return;
+    if (expanded === 'sessions') {
+      api.getSessions().then((r) => setSessions(r.sessions)).catch(() => {});
+    } else if (expanded === 'blocks') {
+      api.getBlockedUsers().then((r) => setBlockedUsers(r.users)).catch(() => {});
+    } else if (expanded === 'verification') {
+      api.getMyVerification().then(setVerificationState).catch(() => {});
+    }
+  }, [open, currentUser, expanded]);
 
   if (!open) return null;
 
@@ -200,6 +241,62 @@ export function SettingsModal({
       onClose();
     } catch (err) {
       setError((err as Error).message);
+    }
+  };
+
+  const handleRevokeSession = async (id: string) => {
+    try {
+      await api.revokeSession(id);
+      setSessions((prev) => prev.filter((s) => s.id !== id));
+      onNotify(isAr ? 'تم إنهاء الجلسة' : 'Session revoked');
+    } catch (err) {
+      onNotify((err as Error).message);
+    }
+  };
+
+  const handleLogoutOthers = async () => {
+    try {
+      const res = await api.logoutAllSessions(true);
+      setSessions((prev) => prev.filter((s) => s.isCurrent));
+      onNotify(
+        isAr ? `تم إنهاء ${res.removed} جلسة أخرى` : `Logged out ${res.removed} other session(s)`
+      );
+    } catch (err) {
+      onNotify((err as Error).message);
+    }
+  };
+
+  const handleUnblock = async (userId: string) => {
+    try {
+      await api.toggleBlock(userId);
+      setBlockedUsers((prev) => prev.filter((u) => u.id !== userId));
+      onNotify(isAr ? 'تم إلغاء الحظر' : 'User unblocked');
+    } catch (err) {
+      onNotify((err as Error).message);
+    }
+  };
+
+  const handleSubmitVerification = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (verifyReason.trim().length < 10) {
+      setError(isAr ? 'يرجى كتابة سبب واضح (10 أحرف على الأقل).' : 'Please provide a clear reason (10+ characters).');
+      return;
+    }
+    setSubmittingVerify(true);
+    setError('');
+    try {
+      const res = await api.submitVerificationRequest({
+        reason: verifyReason.trim(),
+        socialProofUrl: verifyProofUrl.trim() || undefined,
+      });
+      setVerificationState({ verified: Boolean(currentUser?.verified), request: res.request });
+      setVerifyReason('');
+      setVerifyProofUrl('');
+      onNotify(isAr ? 'تم إرسال طلب التوثيق للمراجعة' : 'Verification request submitted');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSubmittingVerify(false);
     }
   };
 
@@ -358,6 +455,33 @@ export function SettingsModal({
                         })
                       }
                     />
+                    <div className="flex items-center justify-between gap-3 px-4 py-3">
+                      <span className="text-sm text-[#2b2042] dark:text-violet-100">
+                        {isAr ? 'من يمكنه مراسلتك؟' : 'Who can message you?'}
+                      </span>
+                      <select
+                        value={currentUser.settings.privacy.allowMessages || 'everyone'}
+                        onChange={(e) =>
+                          void handleUpdateSettings({
+                            privacy: {
+                              ...currentUser.settings.privacy,
+                              allowMessages: e.target.value as 'everyone' | 'following' | 'none',
+                            },
+                          })
+                        }
+                        className="rounded-full border border-white/80 bg-white/80 px-3 py-1.5 text-xs font-bold text-[#2b2042] dark:border-white/15 dark:bg-white/10 dark:text-white"
+                      >
+                        <option value="everyone" className="text-slate-900">
+                          {isAr ? 'الجميع' : 'Everyone'}
+                        </option>
+                        <option value="following" className="text-slate-900">
+                          {isAr ? 'من أتابعهم فقط' : 'Following only'}
+                        </option>
+                        <option value="none" className="text-slate-900">
+                          {isAr ? 'لا أحد' : 'No one'}
+                        </option>
+                      </select>
+                    </div>
                     <div className="px-4 py-3">
                       <button
                         type="button"
@@ -438,22 +562,216 @@ export function SettingsModal({
                         })
                       }
                     />
+                    <ToggleRow
+                      label={isAr ? 'الرسائل الخاصة' : 'Direct messages'}
+                      checked={currentUser.settings.notifications.messages !== false}
+                      onChange={(next) =>
+                        void handleUpdateSettings({
+                          notifications: { ...currentUser.settings.notifications, messages: next },
+                        })
+                      }
+                    />
+                    <ToggleRow
+                      label={isAr ? 'الردود على تعليقاتي' : 'Replies to my comments'}
+                      checked={currentUser.settings.notifications.replies !== false}
+                      onChange={(next) =>
+                        void handleUpdateSettings({
+                          notifications: { ...currentUser.settings.notifications, replies: next },
+                        })
+                      }
+                    />
+                    <ToggleRow
+                      label={isAr ? 'الإشارات (@mention)' : 'Mentions (@username)'}
+                      checked={currentUser.settings.notifications.mentions !== false}
+                      onChange={(next) =>
+                        void handleUpdateSettings({
+                          notifications: { ...currentUser.settings.notifications, mentions: next },
+                        })
+                      }
+                    />
+                  </div>
+                )}
+
+                {/* Verification Request */}
+                <button
+                  type="button"
+                  onClick={() => setExpanded(expanded === 'verification' ? 'none' : 'verification')}
+                  className="flex w-full min-h-[52px] items-center justify-between gap-3 px-4 text-sm font-semibold text-[#2b2042] dark:text-white"
+                >
+                  <span className="inline-flex items-center gap-3">
+                    <BadgeCheck className="h-4.5 w-4.5 text-[#f04fa6]" />
+                    {isAr ? 'توثيق الحساب' : 'Account Verification'}
+                  </span>
+                  <ChevronIcon className="h-4 w-4 text-[#8c81aa]" />
+                </button>
+                {expanded === 'verification' && (
+                  <div className="space-y-3 bg-white/40 dark:bg-white/5 p-4 text-xs">
+                    {currentUser.verified || verificationState?.verified ? (
+                      <p className="font-bold text-emerald-600 dark:text-emerald-300">
+                        {isAr ? 'حسابك موثّق بالفعل بشارة التوثيق.' : 'Your account is already verified.'}
+                      </p>
+                    ) : verificationState?.request?.status === 'pending' ? (
+                      <p className="font-semibold text-amber-700 dark:text-amber-300">
+                        {isAr ? 'طلب التوثيق الخاص بك قيد المراجعة حالياً.' : 'Your verification request is pending review.'}
+                      </p>
+                    ) : (
+                      <form onSubmit={(e) => void handleSubmitVerification(e)} className="space-y-2.5">
+                        {verificationState?.request?.status === 'rejected' && (
+                          <p className="text-rose-600 dark:text-rose-300">
+                            {isAr ? 'تم رفض الطلب السابق. يمكنك التقديم مرة أخرى.' : 'Previous request was rejected. You may submit again.'}
+                          </p>
+                        )}
+                        <textarea
+                          rows={2}
+                          required
+                          minLength={10}
+                          value={verifyReason}
+                          onChange={(e) => setVerifyReason(e.target.value)}
+                          placeholder={isAr ? 'لماذا ترغب في توثيق حسابك؟' : 'Why should this account be verified?'}
+                          className="liquid-input w-full rounded-2xl px-3.5 py-2.5 text-xs resize-none"
+                        />
+                        <input
+                          type="url"
+                          dir="ltr"
+                          value={verifyProofUrl}
+                          onChange={(e) => setVerifyProofUrl(e.target.value)}
+                          placeholder={isAr ? 'رابط إثبات خارجي (اختياري)' : 'Social proof URL (optional)'}
+                          className="liquid-input w-full rounded-2xl px-3.5 py-2 text-xs text-start"
+                        />
+                        <button
+                          type="submit"
+                          disabled={submittingVerify}
+                          className="liquid-pill-active rounded-full px-5 py-2 text-xs font-bold disabled:opacity-60"
+                        >
+                          {submittingVerify ? '...' : isAr ? 'إرسال طلب التوثيق' : 'Submit Request'}
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                )}
+
+                {/* Active Sessions & Devices */}
+                <button
+                  type="button"
+                  onClick={() => setExpanded(expanded === 'sessions' ? 'none' : 'sessions')}
+                  className="flex w-full min-h-[52px] items-center justify-between gap-3 px-4 text-sm font-semibold text-[#2b2042] dark:text-white"
+                >
+                  <span className="inline-flex items-center gap-3">
+                    <Laptop className="h-4.5 w-4.5 text-[#7c3aed] dark:text-violet-300" />
+                    {isAr ? 'الأجهزة والجلسات النشطة' : 'Active Sessions & Devices'}
+                  </span>
+                  <ChevronIcon className="h-4 w-4 text-[#8c81aa]" />
+                </button>
+                {expanded === 'sessions' && (
+                  <div className="space-y-2.5 bg-white/40 dark:bg-white/5 p-4 text-xs">
+                    {sessions.length === 0 ? (
+                      <p className="text-[#7a6f99]">{isAr ? 'جارٍ التحميل...' : 'Loading...'}</p>
+                    ) : (
+                      sessions.map((s) => (
+                        <div
+                          key={s.id}
+                          className="flex items-center justify-between gap-2 rounded-2xl bg-white/70 dark:bg-white/8 px-3 py-2.5"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-bold text-[#1e1633] dark:text-white">
+                              {s.deviceName}{' '}
+                              {s.isCurrent && (
+                                <span className="text-[10px] text-emerald-600 dark:text-emerald-300">
+                                  ({isAr ? 'الحالي' : 'Current'})
+                                </span>
+                              )}
+                            </p>
+                            <p className="truncate text-[10px] text-[#7a6f99]">
+                              {new Date(s.lastActiveAt).toLocaleString()}
+                            </p>
+                          </div>
+                          {!s.isCurrent && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRevokeSession(s.id)}
+                              className="shrink-0 rounded-full bg-rose-500/15 px-3 py-1 text-[10.5px] font-bold text-rose-600 dark:text-rose-300"
+                            >
+                              {isAr ? 'إنهاء' : 'Revoke'}
+                            </button>
+                          )}
+                        </div>
+                      ))
+                    )}
+                    {sessions.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleLogoutOthers()}
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-full bg-rose-500/12 py-2 text-xs font-bold text-rose-600 dark:text-rose-300"
+                      >
+                        <LogOut className="h-3.5 w-3.5" />
+                        {isAr ? 'تسجيل الخروج من جميع الأجهزة الأخرى' : 'Log out all other devices'}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Blocked Users */}
+                <button
+                  type="button"
+                  onClick={() => setExpanded(expanded === 'blocks' ? 'none' : 'blocks')}
+                  className="flex w-full min-h-[52px] items-center justify-between gap-3 px-4 text-sm font-semibold text-[#2b2042] dark:text-white"
+                >
+                  <span className="inline-flex items-center gap-3">
+                    <Ban className="h-4.5 w-4.5 text-rose-500" />
+                    {isAr ? 'المستخدمون المحظورون' : 'Blocked Users'}
+                  </span>
+                  <ChevronIcon className="h-4 w-4 text-[#8c81aa]" />
+                </button>
+                {expanded === 'blocks' && (
+                  <div className="space-y-2 bg-white/40 dark:bg-white/5 p-4 text-xs">
+                    {blockedUsers.length === 0 ? (
+                      <p className="text-[#7a6f99]">
+                        {isAr ? 'لا يوجد مستخدمون محظورون.' : 'No blocked users.'}
+                      </p>
+                    ) : (
+                      blockedUsers.map((u) => (
+                        <div
+                          key={u.id}
+                          className="flex items-center justify-between gap-2 rounded-2xl bg-white/70 dark:bg-white/8 px-3 py-2"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <Avatar src={u.avatarUrl} name={u.displayName} size={30} />
+                            <span className="truncate font-bold text-[#1e1633] dark:text-white">
+                              @{u.username}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleUnblock(u.id)}
+                            className="shrink-0 rounded-full bg-violet-100 px-3 py-1 font-bold text-[#6d28d9] dark:bg-violet-500/25 dark:text-violet-100"
+                          >
+                            {isAr ? 'إلغاء الحظر' : 'Unblock'}
+                          </button>
+                        </div>
+                      ))
+                    )}
                   </div>
                 )}
               </>
             )}
 
-            {/* Appearance Row */}
-            <div className="flex items-center justify-between gap-3 px-4 py-3">
-              <span className="inline-flex items-center gap-3 text-sm font-semibold text-[#2b2042] dark:text-white">
-                {theme === 'dark' ? <Moon className="h-4.5 w-4.5 text-violet-300" /> : <Sun className="h-4.5 w-4.5 text-[#f04fa6]" />}
+            {/* Appearance Row (Light / Dark / System) */}
+            <div className="flex items-center justify-between gap-2 px-4 py-3">
+              <span className="inline-flex items-center gap-2.5 text-sm font-semibold text-[#2b2042] dark:text-white shrink-0">
+                {theme === 'dark' ? (
+                  <Moon className="h-4.5 w-4.5 text-violet-300" />
+                ) : theme === 'system' ? (
+                  <Monitor className="h-4.5 w-4.5 text-sky-500" />
+                ) : (
+                  <Sun className="h-4.5 w-4.5 text-[#f04fa6]" />
+                )}
                 {t.themeLabel}
               </span>
               <div className="inline-flex rounded-full bg-white/65 dark:bg-white/10 p-0.5 border border-white/75 dark:border-white/10">
                 <button
                   type="button"
                   onClick={() => onThemeChange('light')}
-                  className={`rounded-full px-3 py-1 text-xs font-bold transition-all ${
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition-all ${
                     theme === 'light' ? 'liquid-pill-active' : 'text-[#6c618a] dark:text-violet-200'
                   }`}
                 >
@@ -462,11 +780,20 @@ export function SettingsModal({
                 <button
                   type="button"
                   onClick={() => onThemeChange('dark')}
-                  className={`rounded-full px-3 py-1 text-xs font-bold transition-all ${
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition-all ${
                     theme === 'dark' ? 'liquid-pill-active' : 'text-[#6c618a] dark:text-violet-200'
                   }`}
                 >
                   {t.themeDark}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onThemeChange('system')}
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition-all ${
+                    theme === 'system' ? 'liquid-pill-active' : 'text-[#6c618a] dark:text-violet-200'
+                  }`}
+                >
+                  {isAr ? 'النظام' : 'System'}
                 </button>
               </div>
             </div>
@@ -572,8 +899,24 @@ export function SettingsModal({
             </div>
           </div>
 
-          {/* Secondary Card: About App & Replay Intro */}
+          {/* Secondary Card: Admin Dashboard, About App & Replay Intro */}
           <div className="liquid-glass divide-y divide-white/65 dark:divide-white/8 overflow-hidden rounded-[26px]">
+            {currentUser && onOpenAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenAdmin();
+                }}
+                className="flex w-full min-h-[50px] items-center justify-between gap-3 px-4 text-sm font-semibold text-[#7c3aed] dark:text-violet-200"
+              >
+                <span className="inline-flex items-center gap-3">
+                  <ShieldAlert className="h-4.5 w-4.5 text-[#7c3aed] dark:text-violet-300" />
+                  {isAr ? 'لوحة الإدارة والإشراف' : 'Admin & Moderation Dashboard'}
+                </span>
+                <ChevronIcon className="h-4 w-4 text-[#8c81aa]" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

@@ -5,6 +5,7 @@
 
 export const MAX_IMAGE_UPLOAD_BYTES = 20 * 1024 * 1024; // 20 MB
 const INTRO_SEEN_KEY = 'rim_azumi_intro_seen_v1';
+const SEARCH_HISTORY_KEY = 'rim_azumi_search_history_v1';
 
 export function supportsBackdropFilter(): boolean {
   if (typeof window === 'undefined' || typeof CSS === 'undefined' || !CSS.supports) {
@@ -47,9 +48,89 @@ declare global {
       requestCameraPermission?: () => void;
       requestMediaPermissions?: () => void;
       requestNotificationPermission?: () => void;
+      showNotification?: (title: string, body: string) => void;
+      openExternalUrl?: (url: string) => void;
       getAppVersion?: () => string;
       getAndroidApiLevel?: () => number;
     };
+  }
+}
+
+export function isAndroidNativeApp(): boolean {
+  return typeof window !== 'undefined' && typeof window.RimAzumiNative?.getAndroidApiLevel === 'function';
+}
+
+export function openExternalUrlNatively(url: string): boolean {
+  if (typeof window !== 'undefined' && typeof window.RimAzumiNative?.openExternalUrl === 'function') {
+    try {
+      window.RimAzumiNative.openExternalUrl(url);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function showBrowserOrNativeNotification(title: string, body: string): void {
+  if (typeof window === 'undefined') return;
+  if (typeof window.RimAzumiNative?.showNotification === 'function') {
+    try {
+      window.RimAzumiNative.showNotification(title, body);
+      return;
+    } catch {
+      // fall back to Web Notification API
+    }
+  }
+  if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.hidden) {
+    try {
+      new Notification(title, { body, icon: '/favicon.ico' });
+    } catch {
+      // ignore notification errors
+    }
+  }
+}
+
+export function getSearchHistory(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(SEARCH_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string').slice(0, 12) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function addSearchHistory(term: string): string[] {
+  const clean = term.trim().slice(0, 60);
+  if (!clean) return getSearchHistory();
+  const existing = getSearchHistory().filter((x) => x.toLowerCase() !== clean.toLowerCase());
+  const next = [clean, ...existing].slice(0, 12);
+  try {
+    window.localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota errors
+  }
+  return next;
+}
+
+export function removeSearchHistoryItem(term: string): string[] {
+  const next = getSearchHistory().filter((x) => x !== term);
+  try {
+    window.localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+export function clearSearchHistory(): void {
+  try {
+    window.localStorage.removeItem(SEARCH_HISTORY_KEY);
+  } catch {
+    // ignore
   }
 }
 
@@ -113,9 +194,13 @@ export function requestNotificationPermissionNatively(): void {
   if (typeof window !== 'undefined' && typeof window.RimAzumiNative?.requestNotificationPermission === 'function') {
     try {
       window.RimAzumiNative.requestNotificationPermission();
+      return;
     } catch {
       // ignore
     }
+  }
+  if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+    Notification.requestPermission().catch(() => {});
   }
 }
 
@@ -146,7 +231,6 @@ export async function downloadImageNatively(imageUrl: string, suggestedName: str
       .replace(/^_+|_+$/g, '')
       .slice(0, 48) || `rim_azumi_${Date.now()}`;
 
-  // Determine proper file extension from URL or data URI
   let ext = 'png';
   if (imageUrl.startsWith('data:image/jpeg')) ext = 'jpg';
   else if (imageUrl.startsWith('data:image/webp')) ext = 'webp';
@@ -205,9 +289,6 @@ export async function downloadImageNatively(imageUrl: string, suggestedName: str
   }
 }
 
-/**
- * Safe clipboard helper that works on Android 6–9 WebViews where navigator.clipboard is missing.
- */
 export async function copyTextSafely(text: string): Promise<boolean> {
   if (typeof window !== 'undefined' && typeof window.RimAzumiNative?.copyText === 'function') {
     try {
@@ -243,10 +324,6 @@ export async function copyTextSafely(text: string): Promise<boolean> {
   return ok;
 }
 
-/**
- * Preserves high-quality images up to 20 MB without aggressive compression.
- * Only gently resizes/re-encodes if the file exceeds 20 MB or 4096 px max dimension.
- */
 export async function compressImageForUpload(
   file: File,
   maxDimension = 4096,
@@ -270,7 +347,6 @@ export async function compressImageForUpload(
     const h = img.naturalHeight || 1;
     const aspectRatio = Math.max(0.55, Math.min(1.85, h / w));
 
-    // Preserve original file untouched whenever within 20 MB and <= 4096 px
     if (file.size <= MAX_IMAGE_UPLOAD_BYTES && Math.max(w, h) <= maxDimension) {
       return { dataUrl: originalDataUrl, aspectRatio };
     }

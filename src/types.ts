@@ -35,18 +35,26 @@ export const SUPPORTED_LANGUAGES: LanguageOption[] = [
 ];
 
 export type FeedMode = 'forYou' | 'following' | 'explore';
-export type ThemeMode = 'light' | 'dark';
+export type ThemeMode = 'light' | 'dark' | 'system';
 export type GlassIntensity = 'subtle' | 'standard' | 'rich';
+export type UserRole = 'user' | 'moderator' | 'admin';
+export type MessageStatus = 'sent' | 'delivered' | 'read';
+export type ReportStatus = 'pending' | 'reviewed' | 'resolved' | 'dismissed';
+export type VerificationStatus = 'pending' | 'approved' | 'rejected';
 
 export interface NotificationSettings {
   likes: boolean;
   comments: boolean;
   follows: boolean;
+  messages?: boolean;
+  mentions?: boolean;
+  replies?: boolean;
 }
 
 export interface PrivacySettings {
   privateSaves: boolean;
   showActivity: boolean;
+  allowMessages?: 'everyone' | 'following' | 'none';
 }
 
 export interface UserSettings {
@@ -64,18 +72,27 @@ export interface PublicUser {
   bio: string;
   avatarUrl: string;
   provider: 'email' | 'google' | 'facebook' | 'x';
+  role?: UserRole;
+  verified?: boolean;
+  banned?: boolean;
+  banReason?: string;
+  isOnline?: boolean;
+  email?: string;
   createdAt: string;
   followersCount: number;
   followingCount: number;
   postsCount: number;
   isFollowing?: boolean;
+  isBlockedByMe?: boolean;
   isPrivateSaves?: boolean;
+  allowMessages?: 'everyone' | 'following' | 'none';
 }
 
 export interface CurrentUser extends PublicUser {
   email: string;
   settings: UserSettings;
   unreadNotificationsCount: number;
+  unreadMessagesCount?: number;
 }
 
 export interface GameCategory {
@@ -120,17 +137,29 @@ export interface CommentItem {
   id: string;
   postId: string;
   authorId: string;
+  parentId?: string;
   content: string;
   createdAt: string;
   author: PublicUser;
 }
 
+export type NotificationType =
+  | 'like'
+  | 'save'
+  | 'comment'
+  | 'reply'
+  | 'follow'
+  | 'message'
+  | 'mention'
+  | 'verification';
+
 export interface NotificationItem {
   id: string;
   recipientId: string;
   actorId: string;
-  type: 'like' | 'save' | 'comment' | 'follow';
+  type: NotificationType;
   postId?: string;
+  conversationId?: string;
   commentPreview?: string;
   read: boolean;
   createdAt: string;
@@ -139,11 +168,149 @@ export interface NotificationItem {
   postImageUrl?: string;
 }
 
+export interface MessageItem {
+  id: string;
+  conversationId: string;
+  senderId: string;
+  recipientId: string;
+  text: string;
+  imageUrl?: string;
+  status: MessageStatus;
+  createdAt: string;
+  deliveredAt?: string;
+  readAt?: string;
+}
+
+export interface ConversationItem {
+  id: string;
+  participant: PublicUser;
+  lastMessage: MessageItem | null;
+  lastMessageAt: string;
+  unreadCount: number;
+  isBlockedByMe: boolean;
+  isBlockedEitherWay: boolean;
+  createdAt: string;
+}
+
+export interface CollectionItem {
+  id: string;
+  ownerId: string;
+  name: string;
+  description: string;
+  isPrivate: boolean;
+  postIds: string[];
+  postsCount: number;
+  previewImages?: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HashtagStat {
+  tag: string;
+  postsCount: number;
+  sampleImageUrl: string;
+  gameIds: string[];
+}
+
+export interface SearchResults {
+  query: string;
+  users: PublicUser[];
+  games: GameCategory[];
+  posts: PostItem[];
+  hashtags: HashtagStat[];
+  activeUsers: PublicUser[];
+}
+
+export interface SessionInfo {
+  id: string;
+  deviceName: string;
+  userAgent: string;
+  createdAt: string;
+  lastActiveAt: string;
+  isCurrent: boolean;
+}
+
+export interface ReportItem {
+  id: string;
+  reporterId: string;
+  targetType: 'post' | 'user';
+  targetId: string;
+  reason: string;
+  details: string;
+  status: ReportStatus;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  actionNote?: string;
+  createdAt: string;
+  reporter?: PublicUser | null;
+  targetPostTitle?: string;
+  targetPostImageUrl?: string;
+  targetUsername?: string;
+  targetDisplayName?: string;
+}
+
+export interface VerificationRequestItem {
+  id: string;
+  userId: string;
+  reason: string;
+  socialProofUrl: string;
+  status: VerificationStatus;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  actionNote?: string;
+  createdAt: string;
+  user?: PublicUser | null;
+}
+
+export interface ActivityLogItem {
+  id: string;
+  actorId: string;
+  actorUsername: string;
+  actorDisplayName: string;
+  action: string;
+  targetType?: string;
+  targetId?: string;
+  meta?: string;
+  createdAt: string;
+}
+
+export interface BackupFileInfo {
+  fileName: string;
+  sizeBytes: number;
+  createdAt: string;
+  usersCount: number;
+  postsCount: number;
+  messagesCount: number;
+}
+
+export interface AdminStats {
+  usersTotal: number;
+  usersNew24h: number;
+  usersNew7d: number;
+  verifiedUsers: number;
+  bannedUsers: number;
+  postsTotal: number;
+  postsNew24h: number;
+  commentsTotal: number;
+  messagesTotal: number;
+  pendingReports: number;
+  pendingVerifications: number;
+  backupsCount: number;
+}
+
+export interface AdminStatus {
+  role: UserRole;
+  canAccess: boolean;
+  setupNeeded: boolean;
+  envPasscodeRequired: boolean;
+}
+
 export interface OAuthProviderStatus {
   google: boolean;
   facebook: boolean;
   x: boolean;
   callbackUrl: string;
+  androidCallbackUrl?: string;
 }
 
-export type TabId = 'home' | 'explore' | 'notifications' | 'profile';
+export type TabId = 'home' | 'explore' | 'messages' | 'notifications' | 'profile';

@@ -1,20 +1,35 @@
 import { localApi } from './localStore';
 import type {
+  ActivityLogItem,
+  AdminStats,
+  AdminStatus,
+  BackupFileInfo,
+  CollectionItem,
   CommentItem,
+  ConversationItem,
   CurrentUser,
   FeedMode,
   GameCategory,
+  HashtagStat,
+  MessageItem,
   NotificationItem,
   OAuthProviderStatus,
   PostItem,
   PublicUser,
+  ReportItem,
+  ReportStatus,
+  SearchResults,
+  SessionInfo,
+  UserRole,
   UserSettings,
+  VerificationRequestItem,
+  VerificationStatus,
 } from './types';
 
 let memoryToken: string | null = null;
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 
-function isStandaloneEmbeddedApp(): boolean {
+export function isStandaloneEmbeddedApp(): boolean {
   if (API_BASE_URL) return false;
   if (typeof window === 'undefined') return false;
   return (
@@ -25,6 +40,10 @@ function isStandaloneEmbeddedApp(): boolean {
 
 export function setSessionToken(token: string | null) {
   memoryToken = token;
+}
+
+export function getSessionToken(): string | null {
+  return memoryToken;
 }
 
 async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -65,11 +84,27 @@ async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> 
   return json as T;
 }
 
+function offlineFeatureError(label: string) {
+  const err = new Error(`${label} requires a connected backend server URL.`) as Error & { status?: number };
+  err.status = 501;
+  return err;
+}
+
 export const api = {
   getProviders: () =>
     isStandaloneEmbeddedApp() ? localApi.getProviders() : apiFetch<OAuthProviderStatus>('/api/auth/providers'),
-  getOAuthUrl: (provider: 'google' | 'facebook' | 'x') =>
-    isStandaloneEmbeddedApp() ? localApi.getOAuthUrl() : apiFetch<{ url: string }>(`/api/auth/oauth/${provider}/url`),
+  getOAuthUrl: (provider: 'google' | 'facebook' | 'x', platform: 'web' | 'android' = 'web') =>
+    isStandaloneEmbeddedApp()
+      ? localApi.getOAuthUrl()
+      : apiFetch<{ url: string }>(`/api/auth/oauth/${provider}/url?platform=${platform}`),
+  exchangeOAuthCode: async (code: string) => {
+    const res = await apiFetch<{ user: CurrentUser; token: string; provider: string }>('/api/auth/oauth/exchange', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    });
+    setSessionToken(res.token);
+    return res;
+  },
   me: () => (isStandaloneEmbeddedApp() ? localApi.me() : apiFetch<{ user: CurrentUser | null }>('/api/auth/me')),
   register: async (body: { email: string; password: string; displayName: string; username?: string }) => {
     if (isStandaloneEmbeddedApp()) {
@@ -109,6 +144,47 @@ export const api = {
       setSessionToken(null);
     }
   },
+  requestRecovery: (email: string) =>
+    isStandaloneEmbeddedApp()
+      ? Promise.reject(offlineFeatureError('Account recovery'))
+      : apiFetch<{ ok: true; message: string; deliveryMode: string }>('/api/auth/recovery/request', {
+          method: 'POST',
+          body: JSON.stringify({ email }),
+        }),
+  confirmRecovery: (body: { email: string; code: string; newPassword: string }) =>
+    isStandaloneEmbeddedApp()
+      ? Promise.reject(offlineFeatureError('Account recovery'))
+      : apiFetch<{ ok: true }>('/api/auth/recovery/confirm', {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }),
+  getSessions: () =>
+    isStandaloneEmbeddedApp()
+      ? Promise.resolve({
+          sessions: [
+            {
+              id: 'local_current',
+              deviceName: 'This Device (Offline Mode)',
+              userAgent: navigator.userAgent,
+              createdAt: new Date().toISOString(),
+              lastActiveAt: new Date().toISOString(),
+              isCurrent: true,
+            },
+          ] as SessionInfo[],
+        })
+      : apiFetch<{ sessions: SessionInfo[] }>('/api/auth/sessions'),
+  revokeSession: (id: string) =>
+    isStandaloneEmbeddedApp()
+      ? Promise.resolve({ ok: true as const })
+      : apiFetch<{ ok: true }>(`/api/auth/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  logoutAllSessions: (keepCurrent = true) =>
+    isStandaloneEmbeddedApp()
+      ? Promise.resolve({ ok: true as const, removed: 0 })
+      : apiFetch<{ ok: true; removed: number }>('/api/auth/logout-all', {
+          method: 'POST',
+          body: JSON.stringify({ keepCurrent }),
+        }),
+
   updateMe: (body: {
     displayName?: string;
     username?: string;
@@ -146,15 +222,39 @@ export const api = {
   getUserProfile: (id: string) =>
     isStandaloneEmbeddedApp()
       ? localApi.getUserProfile(id)
-      : apiFetch<{ profile: PublicUser; posts: PostItem[]; savedPosts: PostItem[]; likedPosts: PostItem[] }>(
-          `/api/users/${encodeURIComponent(id)}`
-        ),
+      : apiFetch<{
+          profile: PublicUser;
+          posts: PostItem[];
+          savedPosts: PostItem[];
+          likedPosts: PostItem[];
+          collections?: CollectionItem[];
+        }>(`/api/users/${encodeURIComponent(id)}`),
   toggleFollow: (userId: string) =>
     isStandaloneEmbeddedApp()
       ? localApi.toggleFollow(userId)
       : apiFetch<{ following: boolean; followersCount: number }>(`/api/users/${encodeURIComponent(userId)}/follow`, {
           method: 'POST',
         }),
+  getBlockedUsers: () =>
+    isStandaloneEmbeddedApp()
+      ? localApi.getBlockedUsers()
+      : apiFetch<{ users: PublicUser[] }>('/api/blocks'),
+  toggleBlock: (userId: string) =>
+    isStandaloneEmbeddedApp()
+      ? localApi.toggleBlock(userId)
+      : apiFetch<{ blocked: boolean }>(`/api/users/${encodeURIComponent(userId)}/block`, { method: 'POST' }),
+  toggleHidePost: (postId: string) =>
+    isStandaloneEmbeddedApp()
+      ? localApi.toggleHidePost(postId)
+      : apiFetch<{ hidden: boolean }>(`/api/posts/${encodeURIComponent(postId)}/hide`, { method: 'POST' }),
+  submitReport: (body: { targetType: 'post' | 'user'; targetId: string; reason: string; details?: string }) =>
+    isStandaloneEmbeddedApp()
+      ? localApi.submitReport(body)
+      : apiFetch<{ report: ReportItem }>('/api/reports', {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }),
+
   getGames: () => (isStandaloneEmbeddedApp() ? localApi.getGames() : apiFetch<{ games: GameCategory[] }>('/api/games')),
   createGame: (body: {
     name: string;
@@ -180,11 +280,19 @@ export const api = {
           method: 'POST',
           body: JSON.stringify({ dataUrl }),
         }),
-  getPosts: (params: { gameId?: string; q?: string; sort?: 'latest' | 'trending'; authorId?: string; feed?: FeedMode }) => {
+  getPosts: (params: {
+    gameId?: string;
+    q?: string;
+    tag?: string;
+    sort?: 'latest' | 'trending';
+    authorId?: string;
+    feed?: FeedMode;
+  }) => {
     if (isStandaloneEmbeddedApp()) return localApi.getPosts(params);
     const qs = new URLSearchParams();
     if (params.gameId && params.gameId !== 'all') qs.set('gameId', params.gameId);
     if (params.q?.trim()) qs.set('q', params.q.trim());
+    if (params.tag?.trim()) qs.set('tag', params.tag.replace(/^#+/, '').trim());
     if (params.sort) qs.set('sort', params.sort);
     if (params.authorId) qs.set('authorId', params.authorId);
     if (params.feed) qs.set('feed', params.feed);
@@ -235,12 +343,12 @@ export const api = {
       : apiFetch<{ saved: boolean; savesCount: number }>(`/api/posts/${encodeURIComponent(postId)}/save`, {
           method: 'POST',
         }),
-  addComment: (postId: string, content: string) =>
+  addComment: (postId: string, content: string, parentId?: string) =>
     isStandaloneEmbeddedApp()
-      ? localApi.addComment(postId, content)
+      ? localApi.addComment(postId, content, parentId)
       : apiFetch<{ comment: CommentItem; commentsCount: number }>(`/api/posts/${encodeURIComponent(postId)}/comments`, {
           method: 'POST',
-          body: JSON.stringify({ content }),
+          body: JSON.stringify({ content, parentId }),
         }),
   deleteComment: (commentId: string) =>
     isStandaloneEmbeddedApp()
@@ -248,6 +356,94 @@ export const api = {
       : apiFetch<{ ok: true; commentsCount: number }>(`/api/comments/${encodeURIComponent(commentId)}`, {
           method: 'DELETE',
         }),
+
+  // Collections
+  getCollections: (ownerId?: string) =>
+    isStandaloneEmbeddedApp()
+      ? localApi.getCollections(ownerId)
+      : apiFetch<{ collections: CollectionItem[] }>(
+          ownerId ? `/api/collections?ownerId=${encodeURIComponent(ownerId)}` : '/api/collections'
+        ),
+  getCollectionDetail: (id: string) =>
+    isStandaloneEmbeddedApp()
+      ? localApi.getCollectionDetail(id)
+      : apiFetch<{ collection: CollectionItem; posts: PostItem[] }>(`/api/collections/${encodeURIComponent(id)}`),
+  createCollection: (body: { name: string; description?: string; isPrivate?: boolean; postId?: string }) =>
+    isStandaloneEmbeddedApp()
+      ? localApi.createCollection(body)
+      : apiFetch<{ collection: CollectionItem }>('/api/collections', {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }),
+  updateCollection: (id: string, body: { name?: string; description?: string; isPrivate?: boolean }) =>
+    isStandaloneEmbeddedApp()
+      ? localApi.updateCollection(id, body)
+      : apiFetch<{ collection: CollectionItem }>(`/api/collections/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify(body),
+        }),
+  deleteCollection: (id: string) =>
+    isStandaloneEmbeddedApp()
+      ? localApi.deleteCollection(id)
+      : apiFetch<{ ok: true }>(`/api/collections/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  toggleCollectionPost: (collectionId: string, postId: string) =>
+    isStandaloneEmbeddedApp()
+      ? localApi.toggleCollectionPost(collectionId, postId)
+      : apiFetch<{ added: boolean; postIds: string[]; postsCount: number }>(
+          `/api/collections/${encodeURIComponent(collectionId)}/posts`,
+          { method: 'POST', body: JSON.stringify({ postId }) }
+        ),
+
+  // Hashtags & Smart Search
+  getTrendingHashtags: () =>
+    isStandaloneEmbeddedApp()
+      ? localApi.getTrendingHashtags()
+      : apiFetch<{ hashtags: HashtagStat[] }>('/api/hashtags/trending'),
+  suggestHashtags: (gameId: string, q = '') =>
+    isStandaloneEmbeddedApp()
+      ? localApi.suggestHashtags(gameId, q)
+      : apiFetch<{ suggestions: string[] }>(
+          `/api/hashtags/suggest?gameId=${encodeURIComponent(gameId)}&q=${encodeURIComponent(q)}`
+        ),
+  smartSearch: (q: string) =>
+    isStandaloneEmbeddedApp()
+      ? localApi.smartSearch(q)
+      : apiFetch<SearchResults>(`/api/search?q=${encodeURIComponent(q)}`),
+
+  // Direct Messages
+  getConversations: () =>
+    isStandaloneEmbeddedApp()
+      ? Promise.resolve({ conversations: [] as ConversationItem[] })
+      : apiFetch<{ conversations: ConversationItem[] }>('/api/conversations'),
+  createOrGetConversation: (recipientId: string) =>
+    isStandaloneEmbeddedApp()
+      ? Promise.reject(offlineFeatureError('Direct Messages'))
+      : apiFetch<{ conversation: ConversationItem }>('/api/conversations', {
+          method: 'POST',
+          body: JSON.stringify({ recipientId }),
+        }),
+  getMessages: (conversationId: string) =>
+    isStandaloneEmbeddedApp()
+      ? Promise.reject(offlineFeatureError('Direct Messages'))
+      : apiFetch<{ conversation: ConversationItem; messages: MessageItem[] }>(
+          `/api/conversations/${encodeURIComponent(conversationId)}/messages`
+        ),
+  sendMessage: (conversationId: string, body: { text?: string; imageUrl?: string }) =>
+    isStandaloneEmbeddedApp()
+      ? Promise.reject(offlineFeatureError('Direct Messages'))
+      : apiFetch<{ message: MessageItem }>(
+          `/api/conversations/${encodeURIComponent(conversationId)}/messages`,
+          { method: 'POST', body: JSON.stringify(body) }
+        ),
+  markConversationRead: (conversationId: string) =>
+    isStandaloneEmbeddedApp()
+      ? Promise.resolve({ ok: true as const, readIds: [] as string[] })
+      : apiFetch<{ ok: true; readIds: string[] }>(
+          `/api/conversations/${encodeURIComponent(conversationId)}/read`,
+          { method: 'POST' }
+        ),
+
+  // Notifications
   getNotifications: () =>
     isStandaloneEmbeddedApp()
       ? localApi.getNotifications()
@@ -260,4 +456,58 @@ export const api = {
     isStandaloneEmbeddedApp()
       ? localApi.markAllNotificationsRead()
       : apiFetch<{ ok: true }>('/api/notifications/read-all', { method: 'POST' }),
+
+  // Verification
+  getMyVerification: () =>
+    isStandaloneEmbeddedApp()
+      ? Promise.resolve({ verified: false, request: null as VerificationRequestItem | null })
+      : apiFetch<{ verified: boolean; request: VerificationRequestItem | null }>('/api/verification/me'),
+  submitVerificationRequest: (body: { reason: string; socialProofUrl?: string }) =>
+    isStandaloneEmbeddedApp()
+      ? Promise.reject(offlineFeatureError('Account verification'))
+      : apiFetch<{ request: VerificationRequestItem }>('/api/verification/request', {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }),
+
+  // Admin & RBAC
+  getAdminStatus: () =>
+    isStandaloneEmbeddedApp()
+      ? Promise.resolve({ role: 'user', canAccess: false, setupNeeded: false, envPasscodeRequired: false } as AdminStatus)
+      : apiFetch<AdminStatus>('/api/admin/status'),
+  claimAdmin: (passcode: string) =>
+    apiFetch<{ ok: true; user: CurrentUser }>('/api/admin/claim', {
+      method: 'POST',
+      body: JSON.stringify({ passcode }),
+    }),
+  getAdminStats: () => apiFetch<{ stats: AdminStats }>('/api/admin/stats'),
+  getAdminUsers: (q = '') => apiFetch<{ users: PublicUser[] }>(`/api/admin/users?q=${encodeURIComponent(q)}`),
+  updateAdminUser: (id: string, body: { role?: UserRole; verified?: boolean; banned?: boolean; banReason?: string }) =>
+    apiFetch<{ user: PublicUser }>(`/api/admin/users/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  getAdminReports: () => apiFetch<{ reports: ReportItem[] }>('/api/admin/reports'),
+  updateAdminReport: (id: string, body: { status: ReportStatus; actionNote?: string }) =>
+    apiFetch<{ report: ReportItem }>(`/api/admin/reports/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteAdminPost: (id: string) =>
+    apiFetch<{ ok: true }>(`/api/admin/posts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getAdminVerifications: () => apiFetch<{ requests: VerificationRequestItem[] }>('/api/admin/verifications'),
+  updateAdminVerification: (id: string, body: { status: VerificationStatus; actionNote?: string }) =>
+    apiFetch<{ request: VerificationRequestItem }>(`/api/admin/verifications/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  getAdminActivity: () => apiFetch<{ logs: ActivityLogItem[] }>('/api/admin/activity'),
+  getAdminBackups: () => apiFetch<{ backups: BackupFileInfo[] }>('/api/admin/backups'),
+  createAdminBackup: () =>
+    apiFetch<{ backup: BackupFileInfo; backups: BackupFileInfo[] }>('/api/admin/backups', { method: 'POST' }),
+  restoreAdminBackup: (fileName: string) =>
+    apiFetch<{ ok: true; restored: BackupFileInfo; backups: BackupFileInfo[] }>('/api/admin/backups/restore', {
+      method: 'POST',
+      body: JSON.stringify({ fileName }),
+    }),
 };

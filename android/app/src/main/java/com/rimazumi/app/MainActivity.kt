@@ -4,10 +4,13 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Dialog
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -37,17 +40,22 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.webkit.WebViewAssetLoader
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : AppCompatActivity() {
 
@@ -56,6 +64,8 @@ class MainActivity : AppCompatActivity() {
         const val LOCAL_APP_URL = "https://$LOCAL_HOST/index.html"
         private const val PREFS_NAME = "rim_azumi_prefs"
         private const val KEY_INTRO_SEEN = "intro_seen_v1"
+        private const val NOTIFICATION_CHANNEL_ID = "rim_azumi_social"
+        private val notifIdGen = AtomicInteger(1000)
     }
 
     private lateinit var rootContainer: View
@@ -179,10 +189,30 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val data = intent.data
+        if (data != null && data.scheme == BuildConfig.APP_SCHEME && data.host == "oauth-callback" && isPageReady) {
+            hideError()
+            dispatchOAuthEventToWebView(data)
+            return
+        }
         val deepLinkUrl = resolveIntentUrl(intent) ?: return
         lastLoadedUrl = deepLinkUrl
         hideError()
         webView.loadUrl(deepLinkUrl)
+    }
+
+    private fun dispatchOAuthEventToWebView(data: Uri) {
+        val code = data.getQueryParameter("code").orEmpty()
+        val provider = data.getQueryParameter("provider").orEmpty()
+        val error = data.getQueryParameter("error").orEmpty()
+        val payload = JSONObject().apply {
+            put("code", code)
+            put("provider", provider)
+            put("error", error)
+        }.toString()
+        val quoted = JSONObject.quote(payload)
+        val js = "window.dispatchEvent(new CustomEvent('rimazumi-oauth',{detail:JSON.parse($quoted)}));"
+        webView.evaluateJavascript(js, null)
     }
 
     private fun isLocalUrl(url: String?): Boolean {
@@ -194,7 +224,19 @@ class MainActivity : AppCompatActivity() {
         val data = intent?.data ?: return null
         if (data.scheme != BuildConfig.APP_SCHEME) return null
         return when (data.host) {
-            "oauth-callback" -> appEntryUrl
+            "oauth-callback" -> {
+                val params = mutableListOf<String>()
+                data.getQueryParameter("code")?.takeIf { it.isNotBlank() }?.let {
+                    params.add("oauth_code=${Uri.encode(it)}")
+                }
+                data.getQueryParameter("provider")?.takeIf { it.isNotBlank() }?.let {
+                    params.add("oauth_provider=${Uri.encode(it)}")
+                }
+                data.getQueryParameter("error")?.takeIf { it.isNotBlank() }?.let {
+                    params.add("oauth_error=${Uri.encode(it)}")
+                }
+                if (params.isEmpty()) appEntryUrl else "$appEntryUrl?${params.joinToString("&")}"
+            }
             "post" -> {
                 val postId = data.getQueryParameter("id")
                     ?: data.lastPathSegment
@@ -303,7 +345,9 @@ class MainActivity : AppCompatActivity() {
             onRequestMediaPermissions = { maybeRequestMediaRead() },
             onSaveImage = { urlOrDataUrl, fileName -> handleSaveImage(urlOrDataUrl, fileName) },
             onHasSeenIntro = { prefs.getBoolean(KEY_INTRO_SEEN, false) },
-            onMarkIntroSeen = { prefs.edit().putBoolean(KEY_INTRO_SEEN, true).apply() }
+            onMarkIntroSeen = { prefs.edit().putBoolean(KEY_INTRO_SEEN, true).apply() },
+            onOpenExternalUrl = { rawUrl -> openExternalCustomTab(Uri.parse(rawUrl)) },
+            onShowNotification = { title, body -> showNativeNotification(title, body) }
         )
         webView.addJavascriptInterface(nativeBridge, "RimAzumiNative")
 
@@ -503,7 +547,13 @@ class MainActivity : AppCompatActivity() {
             if (CompatibilityHelper.isInternalOrigin(uri.host, BuildConfig.API_BASE_URL)) {
                 return false
             }
-            if (uri.host?.equals("accounts.google.com", ignoreCase = true) == true) {
+            val host = uri.host?.lowercase().orEmpty()
+            val isExternalOAuthHost = host == "accounts.google.com" ||
+                host == "www.facebook.com" ||
+                host == "m.facebook.com" ||
+                host == "twitter.com" ||
+                host == "x.com"
+            if (isExternalOAuthHost) {
                 openExternalCustomTab(uri)
                 return true
             }
@@ -515,6 +565,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (scheme == BuildConfig.APP_SCHEME) {
+            if (uri.host == "oauth-callback" && isPageReady) {
+                dispatchOAuthEventToWebView(uri)
+                return true
+            }
             resolveIntentUrl(Intent(Intent.ACTION_VIEW, uri))?.let { target ->
                 webView.loadUrl(target)
             }
@@ -707,6 +761,40 @@ class MainActivity : AppCompatActivity() {
             CompatibilityHelper.needsNotificationPermission(this)
         ) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val channel = NotificationChannel(
+                NOTIFICATION_CHANNEL_ID,
+                getString(R.string.app_name),
+                NotificationManager.IMPORTANCE_HIGH
+            )
+            manager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun showNativeNotification(title: String, body: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        ensureNotificationChannel()
+        val notification = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .build()
+        try {
+            NotificationManagerCompat.from(this).notify(notifIdGen.incrementAndGet(), notification)
+        } catch (_: SecurityException) {
+            // Permission revoked concurrently
         }
     }
 

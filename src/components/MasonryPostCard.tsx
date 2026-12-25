@@ -274,7 +274,9 @@ export function MasonryPostCard({
                 <span className="truncate text-[13.5px] md:text-[12px] font-bold text-[#1e1633] dark:text-white">
                   {post.author.displayName}
                 </span>
-                <BadgeCheck className="h-4 w-4 md:h-3.5 md:w-3.5 shrink-0 fill-[#f04fa6] text-white dark:text-[#1f1734]" />
+                {post.author.verified && (
+                  <BadgeCheck className="h-4 w-4 md:h-3.5 md:w-3.5 shrink-0 fill-[#f04fa6] text-white dark:text-[#1f1734]" />
+                )}
               </div>
               <span className="block text-[11px] md:text-[10px] font-medium text-[#7a6f99] dark:text-violet-200/70">
                 {formatRelativeTime(post.createdAt, lang)}
