@@ -92,60 +92,40 @@ jobs:
           du -sh android/app/src/main/assets/web
 
       - name: Setup JDK 17 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: "temurin"
           java-version: "17"
 
       - name: Setup Android SDK & accept licenses
+        uses: android-actions/setup-android@v4
+        with:
+          packages: |
+            platform-tools
+            platforms;android-36
+            build-tools;36.0.0
+
+      - name: Verify Android SDK paths & write local.properties
         shell: bash
         run: |
           set -euo pipefail
-
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          if [ ! -d "$SDK_ROOT" ]; then
-            SDK_ROOT="$HOME/android-sdk"
-            mkdir -p "$SDK_ROOT"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT" ]; then
+            echo "ERROR: Android SDK root not found (ANDROID_HOME='$ANDROID_HOME', ANDROID_SDK_ROOT='$ANDROID_SDK_ROOT')"
+            exit 1
           fi
-
-          SDKMANAGER=""
-          if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
-            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          elif command -v sdkmanager >/dev/null 2>&1; then
-            SDKMANAGER="$(command -v sdkmanager)"
-          else
-            echo "Downloading official Android command-line tools..."
-            TMP_ZIP="$(mktemp --suffix=.zip)"
-            TMP_DIR="$(mktemp -d)"
-            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$TMP_ZIP"
-            unzip -q "$TMP_ZIP" -d "$TMP_DIR"
-            mkdir -p "$SDK_ROOT/cmdline-tools/latest"
-            cp -r "$TMP_DIR/cmdline-tools/." "$SDK_ROOT/cmdline-tools/latest/"
-            rm -rf "$TMP_ZIP" "$TMP_DIR"
-            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          fi
-
-          chmod +x "$SDKMANAGER"
-
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
-          echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-
-          # Accept SDK licenses safely without failing on SIGPIPE from `yes`
-          set +o pipefail
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null
-          set -o pipefail
-
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
-            "platform-tools" \
-            "platforms;android-${ANDROID_COMPILE_SDK}" \
-            "build-tools;${ANDROID_BUILD_TOOLS}"
-
           printf "sdk.dir=%s\n" "$SDK_ROOT" > android/local.properties
-
+          echo "ANDROID_HOME=$SDK_ROOT"
+          echo "Installed platforms:"
+          ls -1 "$SDK_ROOT/platforms"
+          echo "Installed build-tools:"
+          ls -1 "$SDK_ROOT/build-tools"
           test -d "$SDK_ROOT/platforms/android-${ANDROID_COMPILE_SDK}"
           test -d "$SDK_ROOT/build-tools/${ANDROID_BUILD_TOOLS}"
+          test -x "$SDK_ROOT/build-tools/${ANDROID_BUILD_TOOLS}/aapt2"
+          test -x "$SDK_ROOT/build-tools/${ANDROID_BUILD_TOOLS}/apksigner"
           echo "Android SDK ready: $SDK_ROOT (API ${ANDROID_COMPILE_SDK}, build-tools ${ANDROID_BUILD_TOOLS})"
 
       - name: Setup Gradle 8.11.1
