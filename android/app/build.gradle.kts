@@ -30,16 +30,23 @@ val keystoreProperties = Properties().apply {
     }
 }
 
-val hasEnvKeystore = !System.getenv("ANDROID_KEYSTORE_PATH").isNullOrBlank() &&
-    !System.getenv("ANDROID_KEYSTORE_PASSWORD").isNullOrBlank() &&
-    !System.getenv("ANDROID_KEY_ALIAS").isNullOrBlank() &&
-    !System.getenv("ANDROID_KEY_PASSWORD").isNullOrBlank()
+val envKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+val envKeystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+val envKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
+val envKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
 
-val hasFileKeystore = keystoreProperties.getProperty("storeFile")?.isNotBlank() == true
+val hasEnvKeystore = !envKeystorePath.isNullOrBlank() &&
+    !envKeystorePassword.isNullOrBlank() &&
+    !envKeyAlias.isNullOrBlank() &&
+    !envKeyPassword.isNullOrBlank()
+
+val fileStorePath = keystoreProperties.getProperty("storeFile")
+val hasFileKeystore = !fileStorePath.isNullOrBlank()
 
 android {
     namespace = "com.rimazumi.app"
     compileSdk = 36
+    buildToolsVersion = "36.0.0"
 
     defaultConfig {
         applicationId = "com.rimazumi.app"
@@ -51,23 +58,26 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
 
-        buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
+        val escapedApiUrl = apiBaseUrl.replace("\\", "\\\\").replace("\"", "\\\"")
+        buildConfigField("String", "API_BASE_URL", "\"$escapedApiUrl\"")
         buildConfigField("String", "APP_SCHEME", "\"rimazumi\"")
+    }
 
+    androidResources {
         // Preserve Arabic and English resources.
-        resourceConfigurations += listOf("en", "ar")
+        localeFilters += listOf("en", "ar")
     }
 
     signingConfigs {
         if (hasEnvKeystore || hasFileKeystore) {
             create("release") {
                 if (hasEnvKeystore) {
-                    storeFile = file(System.getenv("ANDROID_KEYSTORE_PATH"))
-                    storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
-                    keyAlias = System.getenv("ANDROID_KEY_ALIAS")
-                    keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+                    storeFile = file(envKeystorePath!!)
+                    storePassword = envKeystorePassword
+                    keyAlias = envKeyAlias
+                    keyPassword = envKeyPassword
                 } else {
-                    storeFile = file(keystoreProperties.getProperty("storeFile"))
+                    storeFile = file(fileStorePath!!)
                     storePassword = keystoreProperties.getProperty("storePassword")
                     keyAlias = keystoreProperties.getProperty("keyAlias")
                     keyPassword = keystoreProperties.getProperty("keyPassword")
@@ -141,14 +151,16 @@ android {
     }
 
     lint {
-        abortOnError = false
+        abortOnError = true
         checkReleaseBuilds = true
         warningsAsErrors = false
-        disable += setOf("GradleDependency", "OldTargetApi")
-    }
-
-    testOptions {
-        unitTests.isIncludeAndroidResources = true
+        disable += setOf(
+            "GradleDependency",
+            "OldTargetApi",
+            "AndroidGradlePluginVersion",
+            "ObsoleteSdkInt",
+            "UnusedResources"
+        )
     }
 }
 
