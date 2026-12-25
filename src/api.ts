@@ -1,3 +1,4 @@
+import { localApi } from './localStore';
 import type {
   CommentItem,
   CurrentUser,
@@ -11,6 +12,15 @@ import type {
 
 let memoryToken: string | null = null;
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+
+function isStandaloneEmbeddedApp(): boolean {
+  if (API_BASE_URL) return false;
+  if (typeof window === 'undefined') return false;
+  return (
+    window.location.hostname === 'appassets.androidplatform.net' ||
+    window.location.protocol === 'file:'
+  );
+}
 
 export function setSessionToken(token: string | null) {
   memoryToken = token;
@@ -55,11 +65,17 @@ async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> 
 }
 
 export const api = {
-  getProviders: () => apiFetch<OAuthProviderStatus>('/api/auth/providers'),
+  getProviders: () =>
+    isStandaloneEmbeddedApp() ? localApi.getProviders() : apiFetch<OAuthProviderStatus>('/api/auth/providers'),
   getOAuthUrl: (provider: 'google' | 'facebook' | 'x') =>
-    apiFetch<{ url: string }>(`/api/auth/oauth/${provider}/url`),
-  me: () => apiFetch<{ user: CurrentUser | null }>('/api/auth/me'),
+    isStandaloneEmbeddedApp() ? localApi.getOAuthUrl() : apiFetch<{ url: string }>(`/api/auth/oauth/${provider}/url`),
+  me: () => (isStandaloneEmbeddedApp() ? localApi.me() : apiFetch<{ user: CurrentUser | null }>('/api/auth/me')),
   register: async (body: { email: string; password: string; displayName: string; username?: string }) => {
+    if (isStandaloneEmbeddedApp()) {
+      const res = await localApi.register(body);
+      setSessionToken(res.token);
+      return res;
+    }
     const res = await apiFetch<{ user: CurrentUser; token: string }>('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -68,6 +84,11 @@ export const api = {
     return res;
   },
   login: async (body: { email: string; password: string }) => {
+    if (isStandaloneEmbeddedApp()) {
+      const res = await localApi.login(body);
+      setSessionToken(res.token);
+      return res;
+    }
     const res = await apiFetch<{ user: CurrentUser; token: string }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -76,6 +97,11 @@ export const api = {
     return res;
   },
   logout: async () => {
+    if (isStandaloneEmbeddedApp()) {
+      await localApi.logout();
+      setSessionToken(null);
+      return;
+    }
     try {
       await apiFetch<{ ok: true }>('/api/auth/logout', { method: 'POST' });
     } finally {
@@ -89,29 +115,42 @@ export const api = {
     avatarUrl?: string;
     settings?: Partial<UserSettings>;
   }) =>
-    apiFetch<{ user: CurrentUser }>('/api/users/me', {
-      method: 'PATCH',
-      body: JSON.stringify(body),
-    }),
+    isStandaloneEmbeddedApp()
+      ? localApi.updateMe(body)
+      : apiFetch<{ user: CurrentUser }>('/api/users/me', {
+          method: 'PATCH',
+          body: JSON.stringify(body),
+        }),
   changePassword: (body: { currentPassword: string; newPassword: string }) =>
-    apiFetch<{ ok: true }>('/api/users/me/password', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+    isStandaloneEmbeddedApp()
+      ? localApi.changePassword(body)
+      : apiFetch<{ ok: true }>('/api/users/me/password', {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }),
   deleteAccount: async () => {
+    if (isStandaloneEmbeddedApp()) {
+      const res = await localApi.deleteAccount();
+      setSessionToken(null);
+      return res;
+    }
     const res = await apiFetch<{ ok: true }>('/api/users/me', { method: 'DELETE' });
     setSessionToken(null);
     return res;
   },
   getUserProfile: (id: string) =>
-    apiFetch<{ profile: PublicUser; posts: PostItem[]; savedPosts: PostItem[]; likedPosts: PostItem[] }>(
-      `/api/users/${encodeURIComponent(id)}`
-    ),
+    isStandaloneEmbeddedApp()
+      ? localApi.getUserProfile(id)
+      : apiFetch<{ profile: PublicUser; posts: PostItem[]; savedPosts: PostItem[]; likedPosts: PostItem[] }>(
+          `/api/users/${encodeURIComponent(id)}`
+        ),
   toggleFollow: (userId: string) =>
-    apiFetch<{ following: boolean; followersCount: number }>(`/api/users/${encodeURIComponent(userId)}/follow`, {
-      method: 'POST',
-    }),
-  getGames: () => apiFetch<{ games: GameCategory[] }>('/api/games'),
+    isStandaloneEmbeddedApp()
+      ? localApi.toggleFollow(userId)
+      : apiFetch<{ following: boolean; followersCount: number }>(`/api/users/${encodeURIComponent(userId)}/follow`, {
+          method: 'POST',
+        }),
+  getGames: () => (isStandaloneEmbeddedApp() ? localApi.getGames() : apiFetch<{ games: GameCategory[] }>('/api/games')),
   createGame: (body: {
     name: string;
     nameAr?: string;
@@ -123,16 +162,21 @@ export const api = {
     accentFrom?: string;
     accentTo?: string;
   }) =>
-    apiFetch<{ game: GameCategory }>('/api/games', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+    isStandaloneEmbeddedApp()
+      ? localApi.createGame(body)
+      : apiFetch<{ game: GameCategory }>('/api/games', {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }),
   uploadImage: (dataUrl: string) =>
-    apiFetch<{ url: string }>('/api/uploads', {
-      method: 'POST',
-      body: JSON.stringify({ dataUrl }),
-    }),
+    isStandaloneEmbeddedApp()
+      ? localApi.uploadImage(dataUrl)
+      : apiFetch<{ url: string }>('/api/uploads', {
+          method: 'POST',
+          body: JSON.stringify({ dataUrl }),
+        }),
   getPosts: (params: { gameId?: string; q?: string; sort?: 'latest' | 'trending'; authorId?: string }) => {
+    if (isStandaloneEmbeddedApp()) return localApi.getPosts(params);
     const qs = new URLSearchParams();
     if (params.gameId && params.gameId !== 'all') qs.set('gameId', params.gameId);
     if (params.q?.trim()) qs.set('q', params.q.trim());
@@ -142,7 +186,9 @@ export const api = {
     return apiFetch<{ posts: PostItem[] }>(`/api/posts${suffix}`);
   },
   getPostDetail: (id: string) =>
-    apiFetch<{ post: PostItem; comments: CommentItem[] }>(`/api/posts/${encodeURIComponent(id)}`),
+    isStandaloneEmbeddedApp()
+      ? localApi.getPostDetail(id)
+      : apiFetch<{ post: PostItem; comments: CommentItem[] }>(`/api/posts/${encodeURIComponent(id)}`),
   createPost: (body: {
     gameId: string;
     title: string;
@@ -151,41 +197,61 @@ export const api = {
     aspectRatio: number;
     hashtags: string[];
   }) =>
-    apiFetch<{ post: PostItem }>('/api/posts', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+    isStandaloneEmbeddedApp()
+      ? localApi.createPost(body)
+      : apiFetch<{ post: PostItem }>('/api/posts', {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }),
   updatePost: (
     id: string,
     body: { gameId?: string; title?: string; description?: string; hashtags?: string[] }
   ) =>
-    apiFetch<{ post: PostItem }>(`/api/posts/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: JSON.stringify(body),
-    }),
+    isStandaloneEmbeddedApp()
+      ? localApi.updatePost(id, body)
+      : apiFetch<{ post: PostItem }>(`/api/posts/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify(body),
+        }),
   deletePost: (id: string) =>
-    apiFetch<{ ok: true }>(`/api/posts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    isStandaloneEmbeddedApp()
+      ? localApi.deletePost(id)
+      : apiFetch<{ ok: true }>(`/api/posts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   toggleLike: (postId: string) =>
-    apiFetch<{ liked: boolean; likesCount: number }>(`/api/posts/${encodeURIComponent(postId)}/like`, {
-      method: 'POST',
-    }),
+    isStandaloneEmbeddedApp()
+      ? localApi.toggleLike(postId)
+      : apiFetch<{ liked: boolean; likesCount: number }>(`/api/posts/${encodeURIComponent(postId)}/like`, {
+          method: 'POST',
+        }),
   toggleSave: (postId: string) =>
-    apiFetch<{ saved: boolean; savesCount: number }>(`/api/posts/${encodeURIComponent(postId)}/save`, {
-      method: 'POST',
-    }),
+    isStandaloneEmbeddedApp()
+      ? localApi.toggleSave(postId)
+      : apiFetch<{ saved: boolean; savesCount: number }>(`/api/posts/${encodeURIComponent(postId)}/save`, {
+          method: 'POST',
+        }),
   addComment: (postId: string, content: string) =>
-    apiFetch<{ comment: CommentItem; commentsCount: number }>(`/api/posts/${encodeURIComponent(postId)}/comments`, {
-      method: 'POST',
-      body: JSON.stringify({ content }),
-    }),
+    isStandaloneEmbeddedApp()
+      ? localApi.addComment(postId, content)
+      : apiFetch<{ comment: CommentItem; commentsCount: number }>(`/api/posts/${encodeURIComponent(postId)}/comments`, {
+          method: 'POST',
+          body: JSON.stringify({ content }),
+        }),
   deleteComment: (commentId: string) =>
-    apiFetch<{ ok: true; commentsCount: number }>(`/api/comments/${encodeURIComponent(commentId)}`, {
-      method: 'DELETE',
-    }),
+    isStandaloneEmbeddedApp()
+      ? localApi.deleteComment(commentId)
+      : apiFetch<{ ok: true; commentsCount: number }>(`/api/comments/${encodeURIComponent(commentId)}`, {
+          method: 'DELETE',
+        }),
   getNotifications: () =>
-    apiFetch<{ notifications: NotificationItem[]; unreadCount: number }>('/api/notifications'),
+    isStandaloneEmbeddedApp()
+      ? localApi.getNotifications()
+      : apiFetch<{ notifications: NotificationItem[]; unreadCount: number }>('/api/notifications'),
   markNotificationRead: (id: string) =>
-    apiFetch<{ ok: true }>(`/api/notifications/${encodeURIComponent(id)}/read`, { method: 'POST' }),
+    isStandaloneEmbeddedApp()
+      ? localApi.markNotificationRead(id)
+      : apiFetch<{ ok: true }>(`/api/notifications/${encodeURIComponent(id)}/read`, { method: 'POST' }),
   markAllNotificationsRead: () =>
-    apiFetch<{ ok: true }>('/api/notifications/read-all', { method: 'POST' }),
+    isStandaloneEmbeddedApp()
+      ? localApi.markAllNotificationsRead()
+      : apiFetch<{ ok: true }>('/api/notifications/read-all', { method: 'POST' }),
 };

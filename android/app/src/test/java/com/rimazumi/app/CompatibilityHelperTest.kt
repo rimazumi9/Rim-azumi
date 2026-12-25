@@ -6,16 +6,12 @@ import org.junit.Test
 
 class CompatibilityHelperTest {
 
-    private val baseUrl = "https://ais-pre-maudmic6asfmrywmwup7om-632701662749.europe-west2.run.app"
+    private val baseUrl = "https://api.rimazumi.example"
 
     @Test
     fun internalOrigin_matchesAppHostAndLocalAssets() {
-        assertTrue(
-            CompatibilityHelper.isInternalOrigin(
-                "ais-pre-maudmic6asfmrywmwup7om-632701662749.europe-west2.run.app",
-                baseUrl
-            )
-        )
+        assertTrue(CompatibilityHelper.isInternalOrigin("api.rimazumi.example", baseUrl))
+        assertTrue(CompatibilityHelper.isInternalOrigin("appassets.androidplatform.net", ""))
         assertTrue(CompatibilityHelper.isInternalOrigin("appassets.androidplatform.net", baseUrl))
         assertFalse(CompatibilityHelper.isInternalOrigin("evil.example.com", baseUrl))
         assertFalse(CompatibilityHelper.isInternalOrigin(null, baseUrl))

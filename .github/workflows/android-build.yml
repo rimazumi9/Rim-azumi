@@ -14,9 +14,9 @@ on:
   workflow_dispatch:
     inputs:
       api_base_url:
-        description: "HTTPS origin of the deployed RIM AZUMI backend"
+        description: "Optional production HTTPS API origin (leave empty for standalone embedded APK)"
         required: false
-        default: "https://ais-pre-maudmic6asfmrywmwup7om-632701662749.europe-west2.run.app"
+        default: ""
       version_name:
         description: "App versionName (e.g. 1.0.0)"
         required: false
@@ -37,7 +37,7 @@ jobs:
     timeout-minutes: 35
 
     env:
-      DEFAULT_API_URL: "https://ais-pre-maudmic6asfmrywmwup7om-632701662749.europe-west2.run.app"
+      DEFAULT_API_URL: ""
       ANDROID_COMPILE_SDK: "36"
       ANDROID_BUILD_TOOLS: "36.0.0"
 
@@ -88,7 +88,8 @@ jobs:
           rm -rf android/app/src/main/assets/web/assets/aistudio
           rm -f android/app/src/main/assets/web/server.mjs
           test -s android/app/src/main/assets/web/index.html
-          echo "Synced web bundle into android/app/src/main/assets/web/"
+          test -d android/app/src/main/assets/web/src/assets/images
+          echo "Synced standalone web bundle into android/app/src/main/assets/web/"
           du -sh android/app/src/main/assets/web
 
       - name: Setup JDK 17 (Temurin)

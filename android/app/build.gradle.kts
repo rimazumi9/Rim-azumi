@@ -8,7 +8,7 @@ plugins {
 val apiBaseUrl: String = (
     project.findProperty("RIM_AZUMI_API_BASE_URL") as String?
         ?: System.getenv("RIM_AZUMI_API_BASE_URL")
-        ?: "https://ais-pre-maudmic6asfmrywmwup7om-632701662749.europe-west2.run.app"
+        ?: ""
     ).trim().trimEnd('/')
 
 val versionCodeProp: Int = (

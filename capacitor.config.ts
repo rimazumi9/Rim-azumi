@@ -12,8 +12,6 @@ const config = {
   },
   server: {
     androidScheme: 'https',
-    // Set this to your deployed API origin when building a standalone APK:
-    // url: 'https://your-deployed-rim-azumi.run.app',
     cleartext: false,
   },
   plugins: {

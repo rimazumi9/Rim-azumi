@@ -36,8 +36,14 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.webkit.WebViewAssetLoader
+import java.io.IOException
 
 class MainActivity : AppCompatActivity() {
+
+    companion object {
+        const val LOCAL_HOST = "appassets.androidplatform.net"
+        const val LOCAL_APP_URL = "https://$LOCAL_HOST/index.html"
+    }
 
     private lateinit var rootContainer: View
     private lateinit var webView: WebView
@@ -50,10 +56,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var assetLoader: WebViewAssetLoader
 
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
-    private var lastLoadedUrl: String = BuildConfig.API_BASE_URL
+    private var lastLoadedUrl: String = LOCAL_APP_URL
     private var isPageReady = false
     private var oauthPopupDialog: Dialog? = null
     private var oauthPopupWebView: WebView? = null
+
+    private val isRemoteBackendConfigured: Boolean
+        get() = BuildConfig.API_BASE_URL.startsWith("https://")
+
+    private val appEntryUrl: String
+        get() = if (isRemoteBackendConfigured) BuildConfig.API_BASE_URL else LOCAL_APP_URL
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -100,8 +112,8 @@ class MainActivity : AppCompatActivity() {
         errorMessage = findViewById(R.id.error_message)
         retryButton = findViewById(R.id.retry_button)
 
-        // Fallback safety so the splash screen never stalls on slow connections
-        rootContainer.postDelayed({ isPageReady = true }, 2200L)
+        // Fallback safety so the splash screen never stalls on slow devices
+        rootContainer.postDelayed({ isPageReady = true }, 2000L)
 
         applyWindowInsets()
         setupAssetLoader()
@@ -111,13 +123,12 @@ class MainActivity : AppCompatActivity() {
 
         retryButton.setOnClickListener {
             hideError()
-            if (CompatibilityHelper.isNetworkAvailable(this)) {
+            if (isLocalUrl(lastLoadedUrl) || CompatibilityHelper.isNetworkAvailable(this)) {
                 webView.loadUrl(lastLoadedUrl)
             } else {
-                showError(
-                    getString(R.string.offline_title),
-                    getString(R.string.offline_message)
-                )
+                // Fall back to the embedded offline app instead of stranding the user
+                lastLoadedUrl = LOCAL_APP_URL
+                webView.loadUrl(LOCAL_APP_URL)
             }
         }
 
@@ -125,7 +136,7 @@ class MainActivity : AppCompatActivity() {
             webView.restoreState(savedInstanceState)
             isPageReady = true
         } else {
-            val initialUrl = resolveIntentUrl(intent) ?: BuildConfig.API_BASE_URL
+            val initialUrl = resolveIntentUrl(intent) ?: appEntryUrl
             lastLoadedUrl = initialUrl
             loadInitialPage(initialUrl)
         }
@@ -140,18 +151,23 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl(deepLinkUrl)
     }
 
+    private fun isLocalUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        return Uri.parse(url).host?.equals(LOCAL_HOST, ignoreCase = true) == true
+    }
+
     private fun resolveIntentUrl(intent: Intent?): String? {
         val data = intent?.data ?: return null
         if (data.scheme != BuildConfig.APP_SCHEME) return null
         return when (data.host) {
-            "oauth-callback" -> BuildConfig.API_BASE_URL
+            "oauth-callback" -> appEntryUrl
             "post" -> {
                 val postId = data.getQueryParameter("id")
                     ?: data.lastPathSegment
-                    ?: return BuildConfig.API_BASE_URL
-                "${BuildConfig.API_BASE_URL}/?post=${Uri.encode(postId)}"
+                    ?: return appEntryUrl
+                "$appEntryUrl?post=${Uri.encode(postId)}"
             }
-            else -> BuildConfig.API_BASE_URL
+            else -> appEntryUrl
         }
     }
 
@@ -165,9 +181,52 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun guessMimeType(path: String): Pair<String, String?> {
+        return when (path.substringAfterLast('.', "").lowercase()) {
+            "html", "htm" -> "text/html" to "UTF-8"
+            "js", "mjs" -> "application/javascript" to "UTF-8"
+            "css" -> "text/css" to "UTF-8"
+            "json" -> "application/json" to "UTF-8"
+            "svg" -> "image/svg+xml" to "UTF-8"
+            "xml" -> "application/xml" to "UTF-8"
+            "txt" -> "text/plain" to "UTF-8"
+            "webp" -> "image/webp" to null
+            "png" -> "image/png" to null
+            "jpg", "jpeg" -> "image/jpeg" to null
+            "gif" -> "image/gif" to null
+            "ico" -> "image/x-icon" to null
+            "woff2" -> "font/woff2" to null
+            "woff" -> "font/woff" to null
+            "ttf" -> "font/ttf" to null
+            else -> "application/octet-stream" to null
+        }
+    }
+
     private fun setupAssetLoader() {
+        val webAssetsHandler = WebViewAssetLoader.PathHandler { rawPath ->
+            val clean = rawPath.trimStart('/').ifEmpty { "index.html" }
+            if (clean.contains("..")) return@PathHandler null
+            val candidate = "web/$clean"
+            try {
+                val (mime, encoding) = guessMimeType(clean)
+                WebResourceResponse(mime, encoding, assets.open(candidate))
+            } catch (_: IOException) {
+                val leaf = clean.substringAfterLast('/')
+                if (!leaf.contains('.')) {
+                    try {
+                        WebResourceResponse("text/html", "UTF-8", assets.open("web/index.html"))
+                    } catch (_: IOException) {
+                        null
+                    }
+                } else {
+                    null
+                }
+            }
+        }
+
         assetLoader = WebViewAssetLoader.Builder()
-            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .setDomain(LOCAL_HOST)
+            .addPathHandler("/", webAssetsHandler)
             .build()
     }
 
@@ -235,7 +294,21 @@ class MainActivity : AppCompatActivity() {
                 progressBar.visibility = View.GONE
                 swipeRefresh.isRefreshing = false
                 isPageReady = true
+                hideError()
                 CookieManager.getInstance().flush()
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest,
+                errorResponse: WebResourceResponse
+            ) {
+                if (!request.isForMainFrame) return
+                // If an optional remote backend returned an HTTP error, seamlessly fall back to embedded assets
+                if (!isLocalUrl(request.url?.toString())) {
+                    lastLoadedUrl = LOCAL_APP_URL
+                    view?.loadUrl(LOCAL_APP_URL)
+                }
             }
 
             override fun onReceivedError(
@@ -244,6 +317,12 @@ class MainActivity : AppCompatActivity() {
                 error: WebResourceError
             ) {
                 if (!request.isForMainFrame) return
+                // Always recover to the embedded web assets if a remote request fails
+                if (!isLocalUrl(request.url?.toString())) {
+                    lastLoadedUrl = LOCAL_APP_URL
+                    view?.loadUrl(LOCAL_APP_URL)
+                    return
+                }
                 isPageReady = true
                 progressBar.visibility = View.GONE
                 swipeRefresh.isRefreshing = false
@@ -342,7 +421,7 @@ class MainActivity : AppCompatActivity() {
                         val uri = request.url ?: return false
                         if (uri.scheme == BuildConfig.APP_SCHEME) {
                             dialog.dismiss()
-                            this@MainActivity.webView.loadUrl(BuildConfig.API_BASE_URL)
+                            this@MainActivity.webView.loadUrl(appEntryUrl)
                             return true
                         }
                         if (uri.host?.equals("accounts.google.com", ignoreCase = true) == true) {
@@ -413,15 +492,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadInitialPage(url: String) {
-        if (CompatibilityHelper.isNetworkAvailable(this)) {
+        if (isLocalUrl(url) || CompatibilityHelper.isNetworkAvailable(this)) {
             hideError()
             webView.loadUrl(url)
         } else {
-            isPageReady = true
-            showError(
-                getString(R.string.offline_title),
-                getString(R.string.offline_message)
-            )
+            lastLoadedUrl = LOCAL_APP_URL
+            hideError()
+            webView.loadUrl(LOCAL_APP_URL)
         }
     }
 
@@ -429,15 +506,11 @@ class MainActivity : AppCompatActivity() {
         swipeRefresh.setColorSchemeResources(R.color.rim_pink, R.color.rim_lavender, R.color.rim_sky)
         swipeRefresh.setOnChildScrollUpCallback { _, _ -> webView.scrollY > 0 }
         swipeRefresh.setOnRefreshListener {
-            if (CompatibilityHelper.isNetworkAvailable(this)) {
+            if (isLocalUrl(webView.url) || CompatibilityHelper.isNetworkAvailable(this)) {
                 hideError()
                 webView.reload()
             } else {
                 swipeRefresh.isRefreshing = false
-                showError(
-                    getString(R.string.offline_title),
-                    getString(R.string.offline_message)
-                )
             }
         }
     }
