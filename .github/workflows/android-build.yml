@@ -97,27 +97,55 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
-      - name: Setup Android SDK & accept licenses
+      - name: Setup Android SDK Command-line Tools
         uses: android-actions/setup-android@v4
         with:
-          packages: |
-            platform-tools
-            platforms;android-36
-            build-tools;36.0.0
+          packages: ""
 
-      - name: Verify Android SDK paths & write local.properties
+      - name: Accept all Android SDK licenses & install required packages
         shell: bash
         run: |
           set -euo pipefail
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT" ]; then
-            echo "ERROR: Android SDK root not found (ANDROID_HOME='$ANDROID_HOME', ANDROID_SDK_ROOT='$ANDROID_SDK_ROOT')"
-            exit 1
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
           fi
+
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          mkdir -p "$SDK_ROOT/licenses"
+
+          echo "Using sdkmanager: $SDKMANAGER"
+          "$SDKMANAGER" --version
+
+          # Accept ALL SDK licenses non-interactively (disable pipefail only for SIGPIPE from `yes`)
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses
+          LIC_EXIT=${PIPESTATUS[1]}
+          set -o pipefail
+          if [ "$LIC_EXIT" -ne 0 ]; then
+            echo "ERROR: sdkmanager --licenses exited with code $LIC_EXIT"
+            exit "$LIC_EXIT"
+          fi
+
+          echo "Accepted license files:"
+          ls -la "$SDK_ROOT/licenses"
+
+          # Install all required SDK packages non-interactively
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-${ANDROID_COMPILE_SDK}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}"
+          INST_EXIT=${PIPESTATUS[1]}
+          set -o pipefail
+          if [ "$INST_EXIT" -ne 0 ]; then
+            echo "ERROR: sdkmanager install exited with code $INST_EXIT"
+            exit "$INST_EXIT"
+          fi
+
           printf "sdk.dir=%s\n" "$SDK_ROOT" > android/local.properties
-          echo "ANDROID_HOME=$SDK_ROOT"
           echo "Installed platforms:"
           ls -1 "$SDK_ROOT/platforms"
           echo "Installed build-tools:"
