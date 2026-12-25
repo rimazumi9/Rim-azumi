@@ -1,0 +1,228 @@
+name: Android APK Build & Release (API 23–36+)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: "HTTPS origin of the deployed RIM AZUMI backend"
+        required: false
+        default: "https://ais-pre-maudmic6asfmrywmwup7om-632701662749.europe-west2.run.app"
+      version_name:
+        description: "App versionName (e.g. 1.0.0)"
+        required: false
+        default: "1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: Build RIM AZUMI APKs (ARM64 + Universal)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      DEFAULT_API_URL: "https://ais-pre-maudmic6asfmrywmwup7om-632701662749.europe-west2.run.app"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install web dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: TypeScript check (web)
+        run: npm run lint
+
+      - name: Build web bundle and copy into Android assets
+        env:
+          RIM_AZUMI_API_BASE_URL: ${{ github.event.inputs.api_base_url || vars.RIM_AZUMI_API_BASE_URL || env.DEFAULT_API_URL }}
+        run: |
+          npm run build
+          rm -rf android/app/src/main/assets/web
+          mkdir -p android/app/src/main/assets/web
+          cp -r dist/* android/app/src/main/assets/web/
+          rm -rf android/app/src/main/assets/web/assets/aistudio
+          rm -f android/app/src/main/assets/web/server.mjs
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 36 & Build Tools
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Setup Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Prepare optional release keystore from secrets
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/release.jks"
+            echo "ANDROID_KEYSTORE_PATH=${{ runner.temp }}/release.jks" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Resolve version metadata
+        id: meta
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          elif [ -n "${{ github.event.inputs.version_name }}" ]; then
+            VER="${{ github.event.inputs.version_name }}"
+          else
+            VER="1.0.0"
+          fi
+          API_URL="${{ github.event.inputs.api_base_url || vars.RIM_AZUMI_API_BASE_URL || env.DEFAULT_API_URL }}"
+          echo "version_name=$VER" >> "$GITHUB_OUTPUT"
+          echo "version_code=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          echo "api_base_url=$API_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Run Android unit tests
+        run: |
+          gradle -p android testDebugUnitTest \
+            -PRIM_AZUMI_API_BASE_URL="${{ steps.meta.outputs.api_base_url }}" \
+            -PRIM_AZUMI_VERSION_NAME="${{ steps.meta.outputs.version_name }}" \
+            -PRIM_AZUMI_VERSION_CODE="${{ steps.meta.outputs.version_code }}" \
+            --stacktrace
+
+      - name: Run Android Lint
+        run: |
+          gradle -p android lintDebug \
+            -PRIM_AZUMI_API_BASE_URL="${{ steps.meta.outputs.api_base_url }}" \
+            -PRIM_AZUMI_VERSION_NAME="${{ steps.meta.outputs.version_name }}" \
+            -PRIM_AZUMI_VERSION_CODE="${{ steps.meta.outputs.version_code }}" \
+            --stacktrace
+
+      - name: Build Debug & Release APKs (arm64-v8a, armeabi-v7a, x86_64, universal)
+        run: |
+          gradle -p android assembleDebug assembleRelease \
+            -PRIM_AZUMI_API_BASE_URL="${{ steps.meta.outputs.api_base_url }}" \
+            -PRIM_AZUMI_VERSION_NAME="${{ steps.meta.outputs.version_name }}" \
+            -PRIM_AZUMI_VERSION_CODE="${{ steps.meta.outputs.version_code }}" \
+            --stacktrace
+
+      - name: Collect, verify, and report generated APKs
+        run: |
+          mkdir -p artifacts/apks
+          find android/app/build/outputs/apk -type f -name "*.apk" -exec cp {} artifacts/apks/ \;
+
+          AAPT2="$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n1)"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n1)"
+
+          echo "# RIM AZUMI Android Build Report" > artifacts/build-report.md
+          echo "" >> artifacts/build-report.md
+          echo "- **Version:** \`${{ steps.meta.outputs.version_name }}\` (code \`${{ steps.meta.outputs.version_code }}\`)" >> artifacts/build-report.md
+          echo "- **API Origin:** \`${{ steps.meta.outputs.api_base_url }}\`" >> artifacts/build-report.md
+          echo "- **Release Keystore Configured:** \`${{ steps.signing.outputs.signed }}\`" >> artifacts/build-report.md
+          echo "- **SDK Range:** \`minSdk 23\` (Android 6.0) → \`targetSdk 36\` (Android 16 + Android 17 forward-compat)" >> artifacts/build-report.md
+          echo "" >> artifacts/build-report.md
+          echo "## Generated APK Files" >> artifacts/build-report.md
+          echo "" >> artifacts/build-report.md
+          echo "| File | Size | Signature Check | Native Libraries (.so) |" >> artifacts/build-report.md
+          echo "|---|---:|---|---|" >> artifacts/build-report.md
+
+          APK_COUNT=0
+          for apk in artifacts/apks/*.apk; do
+            APK_COUNT=$((APK_COUNT + 1))
+            NAME="$(basename "$apk")"
+            SIZE="$(du -h "$apk" | awk '{print $1}')"
+            if "$APKSIGNER" verify "$apk" >/dev/null 2>&1; then
+              SIG="Verified"
+            else
+              SIG="Verification failed"
+              echo "ERROR: Signature check failed for $NAME"
+              exit 1
+            fi
+            SO_LIST="$(unzip -l "$apk" | awk '/\.so$/ {print $4}' | tr '\n' ' ' | sed 's/ $//')"
+            if [ -z "$SO_LIST" ]; then
+              SO_LIST="None (pure Kotlin/WebView)"
+            fi
+            echo "| \`$NAME\` | $SIZE | $SIG | $SO_LIST |" >> artifacts/build-report.md
+          done
+
+          if [ "$APK_COUNT" -eq 0 ]; then
+            echo "ERROR: No APK files were generated!"
+            exit 1
+          fi
+
+          echo "" >> artifacts/build-report.md
+          echo "## Sample Badging (ARM64 Release)" >> artifacts/build-report.md
+          ARM64_APK="$(ls artifacts/apks/*arm64-v8a-release*.apk 2>/dev/null | head -n1 || true)"
+          if [ -n "$ARM64_APK" ] && [ -n "$AAPT2" ]; then
+            echo '```' >> artifacts/build-report.md
+            "$AAPT2" dump badging "$ARM64_APK" | grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:|uses-permission:)' >> artifacts/build-report.md || true
+            echo '```' >> artifacts/build-report.md
+          fi
+
+          cat artifacts/build-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APKs and build report to Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rim-azumi-apks-${{ steps.meta.outputs.version_name }}
+          path: |
+            artifacts/apks/*.apk
+            artifacts/build-report.md
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload unit test & lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rim-azumi-reports-${{ steps.meta.outputs.version_name }}
+          path: |
+            android/app/build/reports/tests/
+            android/app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Create GitHub Release on version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "RIM AZUMI ${{ github.ref_name }}"
+          generate_release_notes: true
+          body_path: artifacts/build-report.md
+          files: artifacts/apks/*.apk
