@@ -44,12 +44,7 @@ jobs:
           node-version: "20"
 
       - name: Install web dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install
-          fi
+        run: npm ci
 
       - name: TypeScript check (web)
         run: npm run lint
